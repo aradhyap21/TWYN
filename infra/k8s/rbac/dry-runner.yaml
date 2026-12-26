@@ -1,0 +1,58 @@
+# Twin only: copies production's state in and tries fixes on it. Apply after reader.yaml.
+# Production doesn't know this account at all, so a dry-run can't change it.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: twyn-dry-runner, namespace: twyn-system }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: twyn-dry-runner, namespace: production }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [patch, update]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: twyn-dry-runner, namespace: production }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-dry-runner }
+subjects:
+  - { kind: ServiceAccount, name: twyn-dry-runner, namespace: twyn-system }
+---
+# A resync writes its time on the namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: twyn-dry-runner }
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [production]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: twyn-dry-runner }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: twyn-dry-runner }
+subjects:
+  - { kind: ServiceAccount, name: twyn-dry-runner, namespace: twyn-system }
+---
+# It also reads the twin the way the reader does.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: twyn-dry-runner-reads }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: twyn-reader }
+subjects:
+  - { kind: ServiceAccount, name: twyn-dry-runner, namespace: twyn-system }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: twyn-dry-runner-reads, namespace: production }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-reader }
+subjects:
+  - { kind: ServiceAccount, name: twyn-dry-runner, namespace: twyn-system }

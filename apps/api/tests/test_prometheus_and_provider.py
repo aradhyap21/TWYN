@@ -111,17 +111,9 @@ def test_the_worst_sample_wins():
 
 @pytest.fixture
 def fresh_provider():
-    cached = (
-        provider._kube,
-        provider.get_dry_runner,
-        provider.get_fidelity_source,
-        provider.get_cluster_reader,
-    )
-    for f in cached:
-        f.cache_clear()
+    provider.clear_caches()
     yield
-    for f in cached:
-        f.cache_clear()
+    provider.clear_caches()
 
 
 @pytest.mark.parametrize("value", [None, "", "fake", "FAKE"])
@@ -135,12 +127,16 @@ def test_the_fake_twin_is_the_default(monkeypatch, fresh_provider, value):
     assert isinstance(provider.get_cluster_reader(), FakeClusterReader)
 
 
-def test_kube_backend_reads_the_shipped_env_file(monkeypatch, fresh_provider):
+def test_kube_backend_reads_the_shipped_env_file(monkeypatch, fresh_provider, tmp_path):
     """``infra/kind/twin.env`` must keep configuring the provider it was written for."""
     pytest.importorskip("kubernetes")
     from app.twin.kube import KubeClusterReader, KubeDryRunner, KubeFidelitySource
     from tests.utils import REPO
 
+    monkeypatch.setenv("HOME", str(tmp_path))  # where setup.sh writes the accounts' files
+    (tmp_path / ".kube/twyn").mkdir(parents=True)
+    for account in ("reader", "dry-runner", "applier"):
+        (tmp_path / f".kube/twyn/{account}.yaml").touch()
     for line in (REPO / "infra/kind/twin.env").read_text().splitlines():
         if line and not line.startswith("#"):
             k, v = line.split("=", 1)
@@ -148,6 +144,10 @@ def test_kube_backend_reads_the_shipped_env_file(monkeypatch, fresh_provider):
     runner, src = provider.get_dry_runner(), provider.get_fidelity_source()
     assert isinstance(runner, KubeDryRunner) and isinstance(src, KubeFidelitySource)
     assert isinstance(provider.get_cluster_reader(), KubeClusterReader)
+    assert provider.get_production_applier().k.kubeconfigs == {
+        "twyn-prod": str(tmp_path / ".kube/twyn/applier.yaml"),
+        "twyn-twin": str(tmp_path / ".kube/twyn/reader.yaml"),
+    }
     s = runner.s
     assert (s.prod_context, s.twin_context) == ("kind-twyn-prod", "kind-twyn-twin")
     assert (s.settle_timeout_s, s.observe_window_s, s.sync_before_dry_run) == (120, 20, True)

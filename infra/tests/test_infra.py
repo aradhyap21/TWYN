@@ -119,7 +119,8 @@ def test_prometheus_is_reachable_where_the_api_looks():
 
 
 def test_prometheus_can_only_read():
-    rules = [r for role in of("ClusterRole") for r in role["rules"]]
+    roles = [r for r in of("ClusterRole") if r["metadata"]["name"] == "twyn-prometheus"]
+    rules = [r for role in roles for r in role["rules"]]
     assert {v for r in rules for v in r["verbs"]} == {"get", "list", "watch"}
 
 
@@ -196,6 +197,12 @@ if name == "kind" and args[:2] == ["get", "clusters"]:
     print(os.environ.get("STUB_CLUSTERS", ""))
 elif "get nodes" in line:
     print("10.0.0.9", end="")
+elif "create token" in line:
+    print(os.environ.get("STUB_TOKEN", "a-token"))
+elif "config view" in line:
+    print("a-value", end="")
+elif "auth can-i" in line:
+    print(os.environ.get("STUB_CAN", "yes"))
 elif " exec " in line:
     probe = args[-1]
     inside = "svc.cluster.local" in probe
@@ -221,6 +228,7 @@ def run(tmp_path):
                 **base,
                 "PATH": f"{tmp_path}:{os.environ['PATH']}",
                 "STUB_LOG": str(log),
+                "HOME": str(tmp_path),  # kubeconfigs are written here, never to the real one
                 "SETTLE_SECONDS": "0",
                 **env,
             },
@@ -309,3 +317,49 @@ def test_preloaded_images_are_the_ones_the_manifests_use():
 def test_down_deletes_both_clusters(run):
     _, calls = run("kind/down.sh")
     assert [c[-1] for c in calls] == ["twyn-prod", "twyn-twin"]
+
+
+# ── Twyn's accounts (what they may do is tested in apps/api/tests/test_least_privilege.py) ──
+
+
+def test_up_creates_the_accounts_where_they_belong(run, tmp_path):
+    p, calls = run("kind/up.sh")
+    assert p.returncode == 0, p.stderr
+    applied = {
+        (c[2], Path(a).name) for c in calls if "apply" in c for a in c if "/k8s/rbac/" in a
+    }
+    assert applied == {
+        ("kind-twyn-prod", "reader.yaml"),
+        ("kind-twyn-twin", "reader.yaml"),
+        ("kind-twyn-prod", "applier.yaml"),
+        ("kind-twyn-twin", "dry-runner.yaml"),
+    }
+    reach = {}
+    for f in (tmp_path / ".kube/twyn").iterdir():
+        assert f.stat().st_mode & 0o077 == 0, "only you can read the tokens"
+        config = yaml.safe_load(f.read_text())
+        reach[f.stem] = [c["name"] for c in config["contexts"]]
+        assert [u["user"] for u in config["users"]] == [{"token": "a-token"}] * len(reach[f.stem])
+    assert reach == {
+        "reader": ["kind-twyn-prod", "kind-twyn-twin"],
+        "dry-runner": ["kind-twyn-twin"],
+        "applier": ["kind-twyn-prod"],
+    }
+    env = (INFRA / "kind/twin.env").read_text()
+    for name in reach:
+        var = name.upper().replace("-", "_")
+        assert f"TWYN_{var}_KUBECONFIG=~/.kube/twyn/{name}.yaml" in env
+
+
+def test_account_setup_stops_when_it_gets_no_token(run, tmp_path):
+    p, _ = run("k8s/rbac/setup.sh", STUB_TOKEN="")
+    assert p.returncode != 0 and "could not get access" in p.stderr
+    assert not list((tmp_path / ".kube/twyn").iterdir())
+
+
+@pytest.mark.parametrize("answer", ["yes", "no", ""])
+def test_permission_check_fails_unless_every_answer_is_the_expected_one(run, answer):
+    p, _ = run("k8s/rbac/check.sh", STUB_CAN=answer)
+    assert p.returncode != 0 and "FAIL" in p.stdout
+    # An account that can do everything, nothing, or can't be asked: all are caught.
+    assert ("applier on kind-twyn-prod: get secrets" in p.stdout) and "ok" in p.stdout or not answer

@@ -37,7 +37,7 @@ from app.services.promotion_watch import PromotionWatcher  # noqa: E402
 from app.services.trust_scorer import compute_tfs  # noqa: E402
 from app.twin import provider  # noqa: E402
 from app.twin.applier import NotAppliedError  # noqa: E402
-from app.twin.kube import deployment_health, rollout_done, template_key  # noqa: E402
+from app.twin.kube import KubeClients, deployment_health, rollout_done, template_key  # noqa: E402
 
 BROKEN, HEALTHY, NS = "user-auth-service", "payment-service", "production"
 PROD, TWIN = os.environ["TWYN_PROD_CLUSTER"], os.environ["TWYN_TWIN_CLUSTER"]
@@ -73,7 +73,10 @@ def fix(action: str, deployment: str, **payload) -> tuple[FixProposal, Incident]
 
 
 async def main() -> None:
-    clients = provider._kube()[1]
+    # This script looks and meddles with your access; Twyn acts with its own accounts.
+    clients = KubeClients(
+        {PROD: os.environ["TWYN_PROD_CONTEXT"], TWIN: os.environ["TWYN_TWIN_CONTEXT"]}
+    )
     apps, core = clients.apps(PROD), clients.core(PROD)
 
     def template(cluster: str, name: str):

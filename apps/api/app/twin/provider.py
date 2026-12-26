@@ -3,10 +3,14 @@
 ``TWYN_TWIN_BACKEND=fake`` (default) needs nothing. ``TWYN_TWIN_BACKEND=kube`` needs the
 ``twin`` extra (``pip install -e ".[twin]"``) and a kubeconfig with both contexts; see
 ``infra/README.md``.
+
+Each part gets its own Kubernetes account (``infra/k8s/rbac``), so only the production applier can
+change production.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from functools import lru_cache
 from typing import TYPE_CHECKING, Optional
@@ -16,6 +20,16 @@ from app.twin.fake import FakeClusterReader, FakeDryRunner, FakeFidelitySource
 
 if TYPE_CHECKING:
     from app.services.promotion import ProductionApplier
+    from app.twin.kube import KubeClients
+
+logger = logging.getLogger(__name__)
+
+# What each part of Twyn acts as in (production, the twin).
+ACCOUNTS = {
+    "read": ("reader", "reader"),
+    "dry_run": ("reader", "dry-runner"),
+    "apply": ("applier", "reader"),
+}
 
 
 def _env(name: str, default: Optional[str] = None) -> Optional[str]:
@@ -29,7 +43,7 @@ def backend() -> str:
 
 @lru_cache
 def _kube():
-    from app.twin.kube import KubeClients, KubeSettings
+    from app.twin.kube import KubeSettings
     from app.twin.prometheus import PrometheusClient
 
     s = KubeSettings(
@@ -49,10 +63,34 @@ def _kube():
         traffic_query=_env("TWYN_TRAFFIC_QUERY"),
         data_lag_query=_env("TWYN_DATA_LAG_QUERY"),
     )
-    clients = KubeClients({s.prod_cluster: s.prod_context, s.twin_cluster: s.twin_context})
     prod_prom = PrometheusClient(s.prod_prometheus_url) if s.prod_prometheus_url else None
     twin_prom = PrometheusClient(s.twin_prometheus_url) if s.twin_prometheus_url else None
-    return s, clients, prod_prom, twin_prom
+    return s, prod_prom, twin_prom
+
+
+def _kubeconfig(account: str) -> Optional[str]:
+    """The account's own kubeconfig, or None to use whatever access the API was started with."""
+    var = f"TWYN_{account.upper().replace('-', '_')}_KUBECONFIG"
+    path = _env(var)
+    if not path:
+        logger.warning("%s is not set, so the %s uses your own cluster access", var, account)
+        return None
+    path = os.path.expanduser(path)
+    if not os.path.exists(path):
+        raise RuntimeError(f"{var}: {path} does not exist; run infra/k8s/rbac/setup.sh")
+    return path
+
+
+@lru_cache
+def _clients(job: str) -> KubeClients:
+    from app.twin.kube import KubeClients
+
+    s = _kube()[0]
+    prod, twin = ACCOUNTS[job]
+    return KubeClients(
+        {s.prod_cluster: s.prod_context, s.twin_cluster: s.twin_context},
+        {s.prod_cluster: _kubeconfig(prod), s.twin_cluster: _kubeconfig(twin)},
+    )
 
 
 @lru_cache
@@ -60,8 +98,8 @@ def get_dry_runner() -> DryRunner:
     if backend() == "kube":
         from app.twin.kube import KubeDryRunner
 
-        s, clients, _, twin_prom = _kube()
-        return KubeDryRunner(s, clients, twin_prom)
+        s, _, twin_prom = _kube()
+        return KubeDryRunner(s, _clients("dry_run"), twin_prom)
     return FakeDryRunner()
 
 
@@ -71,8 +109,7 @@ def get_production_applier() -> Optional[ProductionApplier]:
         return None
     from app.twin.applier import KubeProductionApplier
 
-    s, clients, _, _ = _kube()
-    return KubeProductionApplier(s, clients)
+    return KubeProductionApplier(_kube()[0], _clients("apply"))
 
 
 def get_production_health() -> Optional[ProductionHealth]:
@@ -81,8 +118,8 @@ def get_production_health() -> Optional[ProductionHealth]:
         return None
     from app.twin.applier import KubeProductionHealth
 
-    s, clients, prod_prom, _ = _kube()
-    return KubeProductionHealth(s, clients, prod_prom)
+    s, prod_prom, _ = _kube()
+    return KubeProductionHealth(s, _clients("read"), prod_prom)
 
 
 @lru_cache
@@ -90,8 +127,9 @@ def get_fidelity_source() -> FidelitySource:
     if backend() == "kube":
         from app.twin.kube import KubeFidelitySource
 
-        s, clients, prod_prom, twin_prom = _kube()
-        return KubeFidelitySource(s, clients, prod_prom, twin_prom)
+        s, prod_prom, twin_prom = _kube()
+        # A resync writes to the twin.
+        return KubeFidelitySource(s, _clients("dry_run"), prod_prom, twin_prom)
     return FakeFidelitySource()
 
 
@@ -100,6 +138,11 @@ def get_cluster_reader() -> ClusterReader:
     if backend() == "kube":
         from app.twin.kube import KubeClusterReader
 
-        s, clients, _, _ = _kube()
-        return KubeClusterReader(s, clients)
+        return KubeClusterReader(_kube()[0], _clients("read"))
     return FakeClusterReader()
+
+
+def clear_caches() -> None:
+    """Read the environment again (tests)."""
+    for f in (_kube, _clients, get_dry_runner, get_fidelity_source, get_cluster_reader):
+        f.cache_clear()

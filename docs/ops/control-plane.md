@@ -41,7 +41,8 @@ override and rollback. Before it changes anything it:
 4. Hands the change to the `ProductionApplier`. By default `RecordOnlyApplier` records the
    promotion without changing a cluster. With `TWYN_TWIN_BACKEND=kube`, the API installs
    `KubeProductionApplier` at startup, which changes the production cluster (its rules are in
-   [infra/README.md](../../infra/README.md#how-a-fix-reaches-production)). If it fails or
+   [infra/README.md](../../infra/README.md#how-a-fix-reaches-production)). It is the only part
+   of Twyn whose cluster account can change production. If it fails or
    refuses, the promotion is stored as `failed`.
 
 If an approval's promotion is refused, the decision goes back to `escalated`.
