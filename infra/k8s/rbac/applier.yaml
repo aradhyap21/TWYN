@@ -1,0 +1,29 @@
+# Production only: the one account that can change it. Used by the Promotion Service and nothing
+# else. Apply after reader.yaml. It can't create or delete anything, or leave `production`.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: twyn-applier, namespace: twyn-system }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: twyn-applier, namespace: production }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, patch, update]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [patch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: twyn-applier, namespace: production }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-applier }
+subjects:
+  - { kind: ServiceAccount, name: twyn-applier, namespace: twyn-system }

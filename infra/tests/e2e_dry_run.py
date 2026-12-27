@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "apps", "
 from app.models.dry_run import DryRunOutcome  # noqa: E402
 from app.models.proposal import FixProposal  # noqa: E402
 from app.twin import provider  # noqa: E402
+from app.twin.kube import KubeClients  # noqa: E402
 
 DEP = os.getenv("E2E_DEPLOYMENT", "user-auth-service")
 PROD, TWIN = os.environ["TWYN_PROD_CLUSTER"], os.environ["TWYN_TWIN_CLUSTER"]
@@ -49,9 +50,7 @@ def check(ok: bool, what: str) -> None:
 
 async def wait_for_crashloop(reader) -> None:
     for _ in range(40):
-        pods = [
-            p for p in await reader.list_pods(PROD, "production") if p.deployment == DEP
-        ]
+        pods = [p for p in await reader.list_pods(PROD, "production") if p.deployment == DEP]
         # A bad release under a rolling update leaves the old pods up and new ones crashing.
         if any(p.restarts > 0 and not p.ready for p in pods):
             return
@@ -60,9 +59,7 @@ async def wait_for_crashloop(reader) -> None:
 
 
 async def main() -> None:
-    assert provider.backend() == "kube", (
-        "set TWYN_TWIN_BACKEND=kube (source infra/kind/twin.env)"
-    )
+    assert provider.backend() == "kube", "set TWYN_TWIN_BACKEND=kube (source infra/kind/twin.env)"
     reader = provider.get_cluster_reader()
     source = provider.get_fidelity_source()
     runner = provider.get_dry_runner()
@@ -73,24 +70,21 @@ async def main() -> None:
         "both clusters reachable",
     )
     await wait_for_crashloop(reader)
-    prod_pods = [
-        p for p in await reader.list_pods(PROD, "production") if p.deployment == DEP
-    ]
+    prod_pods = [p for p in await reader.list_pods(PROD, "production") if p.deployment == DEP]
     print("      prod pods:", [(p.status, p.restarts) for p in prod_pods])
     check(True, f"production {DEP} is crash-looping")
 
     before = await source.sample()
     print("      fidelity:", before)
-    check(
-        before.config_parity < 1.0, f"config parity dropped to {before.config_parity}"
-    )
+    check(before.config_parity < 1.0, f"config parity dropped to {before.config_parity}")
     check(
         0 <= before.traffic_similarity <= 1 and 0 <= before.twin_stability <= 1,
         "TFS inputs in range",
     )
 
     # As if an earlier patch_config dry-run had left its edit in the twin.
-    twin_core = provider._kube()[1].core(TWIN)
+    # Meddles with your own access; Twyn acts with its own accounts.
+    twin_core = KubeClients({TWIN: os.environ["TWYN_TWIN_CONTEXT"]}).core(TWIN)
     config = f"{DEP}-config"
     twin_core.patch_namespaced_config_map(
         config, "production", {"data": {"LEFT_BY_A_DRY_RUN": "yes"}}
@@ -115,9 +109,7 @@ async def main() -> None:
         "rolling back is confirmed in the twin",
     )
 
-    prod_after = [
-        p for p in await reader.list_pods(PROD, "production") if p.deployment == DEP
-    ]
+    prod_after = [p for p in await reader.list_pods(PROD, "production") if p.deployment == DEP]
     check(any(not p.ready for p in prod_after), "the dry-run left production untouched")
     twin_pods = [
         p

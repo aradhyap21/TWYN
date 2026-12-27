@@ -12,12 +12,14 @@ What is tested, where, and what is known to be broken. Written before the cluste
 | Infrastructure | `pytest infra/tests` from the root | Labels, ports and limits in the manifests, what the isolation policies allow, and the scripts run against stub commands |
 | Dashboard logic | `cd apps/web && npm test` | Pipeline states, live-feed text, cluster console, API client |
 | Dashboard in a browser | `cd apps/web && npm run e2e` | Every page for every role, a phone screen, sessions, approvals, rollback, policy, audit |
-| Real clusters | `twin-e2e` job in CI | Isolation, a real dry-run, a verified fix that repairs production, and a bad fix that is rolled back automatically, on two kind clusters |
+| Real clusters | `twin-e2e` job in CI | Isolation, what each Twyn account may do, a real dry-run, a verified fix that repairs production, and a bad fix that is rolled back automatically, on two kind clusters |
 
-Four test files guard the interfaces the next steps build on:
+Five test files guard the interfaces the next steps build on:
 
 - `tests/test_kube_actions.py` covers `apply_action()`, which the twin and production share.
 - `tests/test_production_applier.py` covers what the production applier does, undoes and refuses.
+- `tests/test_least_privilege.py` runs the real code against fakes that enforce `infra/k8s/rbac`.
+  A new Kubernetes call fails here until its account is granted it, and an unused grant fails too.
 - `tests/test_promotion_watch.py` covers what happens after a fix: recovered, or rolled back. It
   runs two-minute watches on a simulated clock.
 - `tests/test_gate_to_production.py` covers what a `ProductionApplier` can rely on: it is called

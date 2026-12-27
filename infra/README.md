@@ -12,6 +12,7 @@ infra/
 │   ├── workloads/            # Demo services in the `production` namespace (podinfo)
 │   ├── monitoring/           # One Prometheus per cluster
 │   ├── traffic/              # Synthetic traffic (users in prod, replay in the twin)
+│   ├── rbac/                 # Twyn's three accounts, setup.sh to create them, check.sh to prove them
 │   └── twin-isolation/       # NetworkPolicies fencing in the twin + check.sh to prove it
 ├── chaos/inject.sh           # crashloop | oom | cpu | heal
 └── tests/
@@ -28,6 +29,7 @@ NetworkPolicy) and kubectl.
 ```bash
 infra/kind/up.sh                                # both clusters, workloads, Prometheus, isolation
 infra/k8s/twin-isolation/check.sh               # prove the twin can't reach anything outside
+infra/k8s/rbac/check.sh                         # prove each Twyn account can do its job and no more
 infra/chaos/inject.sh crashloop user-auth-service   # break production
 
 cd apps/api && pip install -e ".[twin]"
@@ -118,6 +120,24 @@ applied to the twin only: default deny in and out, then allow cluster DNS, traff
 workloads, and scraping and replay traffic in. `check.sh` confirms that in-twin calls work and
 that the internet (by IP and by name), the production API server and NodePorts, and the cloud metadata address
 are all unreachable.
+
+## Who may do what
+
+Twyn never uses your admin access. `up.sh` runs [`k8s/rbac/setup.sh`](k8s/rbac/setup.sh), which
+creates three accounts and writes a kubeconfig for each to `~/.kube/twyn/`. `twin.env` points the
+API at them.
+
+| Account | Exists in | Can change | Used for |
+|---|---|---|---|
+| `twyn-reader` | both | nothing | Cluster page, reading production for a dry-run, watching production after a fix |
+| `twyn-dry-runner` | the twin | deployments, scale and ConfigMaps in `production`, and that namespace's annotations | dry-runs and resync |
+| `twyn-applier` | production | deployments, scale and ConfigMaps in `production` | the Promotion Service, nothing else |
+
+- **None can read Secrets, delete anything, or change another namespace.**
+- **The dry-runner can't touch production.** Production doesn't know the account.
+- **Tokens last 30 days.** Run `setup.sh` again to renew them. They are secrets: never commit them.
+- **A missing file stops the API**, instead of quietly falling back to your own access. If the variables aren't set at all, your access is used and the API logs a warning.
+- **What this can't stop:** Kubernetes can't limit *which part* of a deployment an account changes. Whoever holds the applier's token could run any image in `production`, so guard it like a production password.
 
 ## Not done yet
 

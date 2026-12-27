@@ -63,10 +63,17 @@ def _now() -> str:
 
 
 class KubeClients:
-    """Lazily built API clients, one set per kubeconfig context."""
+    """Lazily built API clients, one per cluster, all acting for one part of Twyn.
 
-    def __init__(self, contexts: dict[str, str]) -> None:
+    ``kubeconfigs`` says which file to use for a cluster, and so which account; without one it
+    is the default kubeconfig, or the pod's own service account inside a cluster.
+    """
+
+    def __init__(
+        self, contexts: dict[str, str], kubeconfigs: Optional[dict[str, Optional[str]]] = None
+    ) -> None:
         self._contexts = contexts  # cluster name -> context
+        self.kubeconfigs = kubeconfigs or {}
         self._cache: dict[str, Any] = {}
 
     def names(self) -> list[str]:
@@ -78,11 +85,14 @@ class KubeClients:
         if cluster not in self._cache:
             from kubernetes import config  # optional dependency: pip install -e ".[twin]"
 
+            path = self.kubeconfigs.get(cluster)
             try:
                 self._cache[cluster] = config.new_client_from_config(
-                    context=self._contexts[cluster]
+                    config_file=path, context=self._contexts[cluster]
                 )
             except config.ConfigException:
+                if path:
+                    raise  # never act as another account than the one that was asked for
                 # Running inside a cluster with a service account instead of a kubeconfig.
                 from kubernetes import client
 

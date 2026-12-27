@@ -1,0 +1,49 @@
+# Both clusters: everything Twyn looks at. It can change nothing, and can't read Secrets.
+apiVersion: v1
+kind: Namespace
+metadata: { name: twyn-system }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: twyn-reader, namespace: twyn-system }
+---
+# The Cluster page and twin stability look across namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: twyn-reader }
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [nodes, pods, events]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: twyn-reader }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: twyn-reader }
+subjects:
+  - { kind: ServiceAccount, name: twyn-reader, namespace: twyn-system }
+---
+# Config and release history, only where Twyn manages the workloads.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: twyn-reader, namespace: production }
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: twyn-reader, namespace: production }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-reader }
+subjects:
+  - { kind: ServiceAccount, name: twyn-reader, namespace: twyn-system }

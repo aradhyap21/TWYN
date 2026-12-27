@@ -40,6 +40,9 @@ done
 # Only the twin is fenced in.
 kubectl --context "kind-$TWIN" apply -f "$K8S/twin-isolation/network-policies.yaml"
 
+# Twyn's own accounts, each with only the access its job needs.
+PROD_CONTEXT="kind-$PROD" TWIN_CONTEXT="kind-$TWIN" "$K8S/rbac/setup.sh"
+
 for c in "$PROD" "$TWIN"; do
   for ns in production monitoring traffic; do
     kubectl --context "kind-$c" -n "$ns" rollout status deploy --timeout=180s
@@ -59,4 +62,5 @@ Both clusters are up. Run the API against them with:
   uvicorn app.main:app --reload --port 8000
 
 Check the twin's isolation with: infra/k8s/twin-isolation/check.sh
+Check what Twyn may do with:     infra/k8s/rbac/check.sh
 MSG

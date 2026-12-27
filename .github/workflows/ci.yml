@@ -120,11 +120,13 @@ jobs:
           curl -sSLo kubectl "https://dl.k8s.io/release/$(curl -sSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
           sudo install kubectl /usr/local/bin/kubectl
       - name: Lint infra scripts
-        run: shellcheck infra/kind/*.sh infra/chaos/*.sh infra/k8s/twin-isolation/*.sh
+        run: shellcheck infra/kind/*.sh infra/chaos/*.sh infra/k8s/*/*.sh
       - name: Bring up production and twin clusters
         run: infra/kind/up.sh
       - name: Check the twin is isolated
         run: DEBUG_ISOLATION=1 infra/k8s/twin-isolation/check.sh
+      - name: Check each Twyn account can do its job and no more
+        run: infra/k8s/rbac/check.sh
       - name: Break production (bad release)
         run: infra/chaos/inject.sh crashloop user-auth-service
       - name: Install API with the twin extra
