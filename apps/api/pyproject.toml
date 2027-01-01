@@ -27,6 +27,10 @@ twyn-verify = "app.verify:main"
 twin = [
     "kubernetes>=31.0.0",
 ]
+# Energy and CO2e of a test run (tests/trials/carbon.py)
+carbon = [
+    "codecarbon>=3.0.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-timeout>=2.3.0",
