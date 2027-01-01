@@ -21,7 +21,6 @@ def gap(why: str):
 # ── Access that should have ended, or never started ──
 
 
-@gap("the live feed checks the user only when the socket opens")
 def test_a_deactivated_user_stops_receiving_the_live_feed():
     from fastapi.testclient import TestClient
     from starlette.websockets import WebSocketDisconnect

@@ -4,7 +4,8 @@ Connect to ``/ws/live`` with the access token as a subprotocol pair,
 ``new WebSocket(url, ["twyn.bearer", token])``, which keeps it out of URLs and access logs.
 ``?token=<access token>`` also works for simple clients. Without a valid, unrevoked token the socket
 is closed with code 4401. Each client only receives events about clusters it may see, and
-its socket is closed when that session logs out (on any replica, through the event bus).
+its socket is closed when that session logs out (on any replica, through the event bus). If the
+user is deactivated or their sessions are ended, it is closed before the next event is sent.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.api.deps import can_see_cluster, cluster_of_event, user_from_token
 from app.core.events import event_bus
-from app.core.security import token_id
+from app.core.security import token_id, token_issued_at
+from app.db.store import store
 from app.models.auth import User
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,19 @@ class Client:
     socket: WebSocket
     user: User
     jti: Optional[str]
+    issued_at: float = 0.0
+
+    def still_allowed(self) -> bool:
+        """Whether the session still counts. Also picks up changes to the user's clusters."""
+        user = store.get_user(self.user.id)
+        if (
+            user is None
+            or not store.is_user_active(user.id)
+            or self.issued_at < store.sessions_valid_after(user.id)
+        ):
+            return False
+        self.user = user
+        return True
 
 
 class ConnectionManager:
@@ -62,20 +77,26 @@ class ConnectionManager:
     def disconnect(self, socket: WebSocket) -> None:
         self.clients = [c for c in self.clients if c.socket is not socket]
 
+    async def _end(self, client: Client) -> None:
+        self.disconnect(client.socket)
+        try:
+            await client.socket.close(code=UNAUTHORIZED, reason="Session ended")
+        except Exception:
+            pass
+
     async def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
         if event_type == SESSION_REVOKED:
             for c in [c for c in self.clients if c.jti and c.jti == payload.get("jti")]:
-                self.disconnect(c.socket)
-                try:
-                    await c.socket.close(code=UNAUTHORIZED, reason="Session ended")
-                except Exception:
-                    pass
+                await self._end(c)
             return
         if not self.clients:
             return
         cluster = cluster_of_event(payload)
         message = {"type": event_type, "payload": payload}
         for c in list(self.clients):
+            if not c.still_allowed():
+                await self._end(c)
+                continue
             if cluster is not None and not can_see_cluster(c.user, cluster):
                 continue
             try:
@@ -103,7 +124,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=UNAUTHORIZED, reason="Sign in required")
         return
 
-    client = Client(websocket, user, jti)
+    client = Client(websocket, user, jti, token_issued_at(token))
     manager.add(client)
     try:
         await websocket.send_json(
