@@ -96,7 +96,7 @@ export interface TwinStatus {
     twinStability: number;
   };
   threshold: number;
-  lastResyncAt: string;
+  lastResyncAt: string | null;
 }
 
 export interface DriftSource {

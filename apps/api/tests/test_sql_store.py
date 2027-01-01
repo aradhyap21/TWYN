@@ -75,6 +75,8 @@ def test_locks_are_exclusive_and_expire(sql):
 def test_paging_is_claimed_once(sql):
     assert sql.mark_paged("dec-1", "now")
     assert not sql.mark_paged("dec-1", "now")
+    sql.unmark_paged("dec-1")
+    assert sql.mark_paged("dec-1", "now")
 
 
 def test_revoked_tokens(sql):

@@ -239,6 +239,9 @@ class MemoryStore(BaseStore):
             self._paged.add(decision_id)
             return True
 
+    def unmark_paged(self, decision_id: str) -> None:
+        self._paged.discard(decision_id)
+
     # ── Policy ──
     def get_policy(self) -> Optional[Policy]:
         return self._copy(self.policy)

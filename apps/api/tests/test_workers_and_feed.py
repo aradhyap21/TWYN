@@ -182,7 +182,12 @@ class Socket:
 
 
 def test_the_feed_is_scoped_drops_dead_sockets_and_ends_sessions():
-    user = lambda *c: User(id="u", username="u", displayName="U", role="viewer", clusters=c)  # noqa: E731
+    def user(*c):
+        name = "feed-" + "-".join(c).replace("*", "all")
+        u = User(id=name, username=name, displayName="U", role="viewer", clusters=c)
+        store.add_user(u)
+        return u
+
     eu, us, everything, dead = Socket(), Socket(), Socket(), Socket(dead=True)
     m = ConnectionManager()
     m.add(Client(eu, user("prod-eu-1"), "jti-eu"))

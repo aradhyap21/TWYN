@@ -58,15 +58,26 @@ describe("incident pipeline", () => {
     );
   });
 
-  // Known gaps. `fails` turns red once the bug is fixed: change it to `it` then.
-  it.fails("does not blame fidelity when the dry-run is what failed", () => {
+  it("does not blame fidelity when the dry-run is what failed", () => {
     const d = decision({ verdict: "escalated", tfsAtDecision: 0.92 });
-    // Today: "Fidelity 0.92 is below 0.80"
-    expect(detail(bundle({ incident: at("awaiting_approval"), proposal: p, dryRun: dryRun("no_effect"), decision: d }), 3)).not.toMatch(/below/);
+    expect(detail(bundle({ incident: at("awaiting_approval"), proposal: p, dryRun: dryRun("no_effect"), decision: d }), 3)).toBe(
+      "Dry-run didn't confirm the fix (no effect)",
+    );
   });
-  it.fails("does not claim a rollback when nothing was ever applied", () => {
+  it("gives both reasons when both apply, and none that don't", () => {
+    const escalated = (outcome: Parameters<typeof dryRun>[0], tfsAtDecision: number) =>
+      detail(bundle({ incident: at("awaiting_approval"), proposal: p, dryRun: dryRun(outcome), decision: decision({ verdict: "escalated", tfsAtDecision }) }), 3);
+    expect(escalated("made_worse", 0.7)).toBe("Dry-run didn't confirm the fix (made worse) · Fidelity 0.70 is below 0.80");
+    expect(escalated("twin_unavailable", 0)).toBe("The twin was unavailable, so nothing was tested");
+  });
+  it("tells apart the ways a fix can fail", () => {
+    const failed = (status: "applied" | "failed") => detail(bundle({ incident: at("failed"), proposal: p, promotions: [promotion({ status })] }), 4);
+    expect(failed("failed")).toBe("Couldn't be applied");
+    expect(failed("applied")).toBe("Applied, but production didn't recover");
+  });
+  it("does not claim a rollback when nothing was ever applied", () => {
     // A dry-run that crashed, or an applier that failed, also ends in `failed`.
-    expect(detail(bundle({ incident: at("failed"), proposal: p }), 4)).not.toMatch(/applied, then rolled back/i);
+    expect(detail(bundle({ incident: at("failed"), proposal: p }), 4)).toBe("Not applied");
   });
 });
 

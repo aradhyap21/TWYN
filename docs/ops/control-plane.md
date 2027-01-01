@@ -134,7 +134,9 @@ The ID token is checked against the provider's published keys (RS/ES/PS algorith
 for issuer, audience, expiry, nonce and `at_hash`. The browser then comes back to
 `/login#sso_code=...`, and the dashboard trades that one-time code (valid 60 seconds, usable
 once) for a normal Twyn session token. Accounts are linked by `issuer|sub`; an existing
-account with the same username (the email) is linked on first sign-in. A deactivated
+account with the same username (the email) is linked on first sign-in, but only when
+`TWYN_OIDC_ALLOWED_DOMAINS` is set. Without it that sign-in is refused, because anyone who can
+choose their name at the provider could take the account over. A deactivated
 account cannot sign in through SSO either.
 
 ## Metrics

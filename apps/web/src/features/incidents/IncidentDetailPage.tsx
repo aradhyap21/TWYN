@@ -12,7 +12,7 @@ import { OPEN_STATUSES, OutcomeChip, StatusChip, verdictLabel, VerdictChip } fro
 import { ConfirmDialog } from "@/features/incidents/ActionDialogs";
 import { DEPLOYMENTS } from "@/features/cluster/data";
 import { api } from "@/lib/api";
-import { deriveStages, isHumanDecision, OUTCOME_LABEL } from "@/lib/pipeline";
+import { escalationReason, deriveStages, isHumanDecision, OUTCOME_LABEL } from "@/lib/pipeline";
 import { useIncidentBundle, useTwinStatus } from "@/lib/queries";
 import { can, useAuth } from "@/lib/stores/auth";
 import type { FixProposal } from "@/lib/types";
@@ -162,7 +162,7 @@ export function IncidentDetailPage() {
     : d.verdict === "escalated"
       ? p && !p.twinnable
         ? "This action has side effects outside the cluster, so it can't be tested on the twin. A human must approve it."
-        : `Twin fidelity ${f2(d.tfsAtDecision)} is below the threshold ${f2(tau)}, so the twin's verdict isn't trusted enough to act alone.`
+        : `${escalationReason(b, tau)}. A human has to decide.`
       : d.reason;
 
   return (

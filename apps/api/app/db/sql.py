@@ -534,6 +534,10 @@ class SqlStore(BaseStore):
         except IntegrityError:
             return False
 
+    def unmark_paged(self, decision_id: str) -> None:
+        with self.engine.begin() as c:
+            c.execute(sla_pages.delete().where(sla_pages.c.decision_id == decision_id))
+
     # ── Policy ──
     def get_policy(self) -> Optional[Policy]:
         h = self._many(

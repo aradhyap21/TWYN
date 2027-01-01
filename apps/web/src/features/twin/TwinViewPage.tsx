@@ -417,7 +417,7 @@ function RecentTests() {
   );
 }
 
-function Isolation({ lagSeconds, lastResync }: { lagSeconds?: number; lastResync?: string }) {
+function Isolation({ lagSeconds, lastResync }: { lagSeconds?: number; lastResync?: string | null }) {
   const items: [typeof Lock, string, string][] = [
     [Lock, "No route to production", "The twin runs on its own network. It cannot reach production services or nodes."],
     [Database, "Sanitised data copy", `A masked replica of production data, ${lagSeconds == null ? "refreshed continuously" : `${Math.round(lagSeconds)}s behind`}.`],

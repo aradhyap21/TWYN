@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel
 
 from app.api.deps import get_current_user, permitted_clusters
@@ -128,7 +128,8 @@ async def get_bad_promotion_rate(
     current_user: User = Depends(get_current_user),
 ) -> BadPromotionRate:
     """Promotions that made an incident worse or required immediate rollback."""
-    promos = store.list_promotions()
+    # A rollback is stored as a promotion too; it is not another fix.
+    promos = [p for p in store.list_promotions() if not p.rollback_of]
     total_promos = len(promos)
     rolled_back = sum(1 for p in promos if p.status == PromotionStatus.ROLLED_BACK)
     bad_count = rolled_back
@@ -192,14 +193,17 @@ async def healthz() -> dict[str, str]:
 
 
 @router.get("/readyz")
-async def readyz() -> dict[str, str]:
-    """Kubernetes readiness probe."""
+async def readyz(response: Response) -> dict[str, str]:
+    """Kubernetes readiness probe. 503 takes this replica out of service until it recovers."""
+    reason = None
     if not store.ping():
-        return {"status": "degraded", "reason": "database_unreachable"}
-    if not await event_bus.ping():
-        return {"status": "degraded", "reason": "event_bus_unreachable"}
-    policy = store.get_policy()
-    if not policy:
-        return {"status": "degraded", "reason": "policy_uninitialized"}
+        reason = "database_unreachable"
+    elif not await event_bus.ping():
+        reason = "event_bus_unreachable"
+    elif not store.get_policy():
+        reason = "policy_uninitialized"
+    if reason:
+        response.status_code = 503
+        return {"status": "degraded", "reason": reason}
     return {"status": "ready", "service": "twyn-control-plane", "store": store.backend,
             "eventBus": event_bus.backend}

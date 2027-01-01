@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -21,7 +23,8 @@ class TwinStatus(BaseModel):
     tfs: float
     components: dict[str, float]
     threshold: float
-    last_resync_at: str = Field(alias="lastResyncAt")
+    # None: never resynced
+    last_resync_at: Optional[str] = Field(default=None, alias="lastResyncAt")
 
     model_config = {"populate_by_name": True}
 

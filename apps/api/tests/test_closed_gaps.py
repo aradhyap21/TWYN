@@ -1,9 +1,4 @@
-"""Confirmed bugs that are not fixed yet, written as the behaviour we want.
-
-Each one was reproduced. They sit in files the control-plane track owns, so they are recorded
-here instead of being changed in passing. ``strict=True`` turns the suite red as soon as one is
-fixed: delete its ``xfail`` line then, and the test guards the fix from there on.
-"""
+"""Bugs that were found in review and then fixed. Each test failed before its fix."""
 
 from __future__ import annotations
 
@@ -13,15 +8,9 @@ from app.db.store import store
 from tests.test_sso import ISSUER, _sign_in, idp  # noqa: F401  (idp is a fixture)
 from tests.utils import auth, client, get_token
 
-
-def gap(why: str):
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=why)
-
-
 # ── Access that should have ended, or never started ──
 
 
-@gap("the live feed checks the user only when the socket opens")
 def test_a_deactivated_user_stops_receiving_the_live_feed():
     from fastapi.testclient import TestClient
     from starlette.websockets import WebSocketDisconnect
@@ -42,7 +31,6 @@ def test_a_deactivated_user_stops_receiving_the_live_feed():
         assert got == "closed"
 
 
-@gap("without TWYN_OIDC_ALLOWED_DOMAINS an unverified name is enough to link a local account")
 @pytest.mark.parametrize("sync_roles", ["true", "false"])
 def test_sso_cannot_take_over_a_local_account_by_name(idp, monkeypatch, sync_roles):  # noqa: F811
     """With role sync the real admin is demoted; without it the stranger becomes the admin."""
@@ -54,23 +42,41 @@ def test_sso_cannot_take_over_a_local_account_by_name(idp, monkeypatch, sync_rol
     assert store.get_user("user-admin-1").role.value == "admin"
 
 
+def test_sso_says_why_it_will_not_link_and_ignores_case(idp, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TWYN_OIDC_ALLOWED_DOMAINS", "")
+    idp.claims = {"sub": "a-stranger", "preferred_username": "Admin"}
+    assert "already exists" in _sign_in(idp)["sso_error"]
+
+
+def test_sso_still_links_a_verified_email_in_a_trusted_domain(idp):  # noqa: F811
+    from app.models.auth import UserRole
+    from app.services.users import create_user
+
+    local = create_user("kim@acme.com", "Kim", UserRole.VIEWER, [])
+    idp.claims = {"sub": "kim-1", "email": "kim@acme.com", "email_verified": True}
+    assert "sso_code" in _sign_in(idp)
+    assert store.get_user_by_sso_identity(f"{ISSUER}|kim-1").id == local.id
+
+
 # ── Wrong information ──
 
 
-@gap("readyz answers 200 when degraded, so Kubernetes keeps sending traffic")
 def test_a_degraded_replica_is_not_ready(monkeypatch):
     monkeypatch.setattr(store.target, "ping", lambda: False)
     assert client.get("/readyz").status_code == 503
 
 
-@gap("GET /twin/status returns the current time as lastResyncAt")
 def test_last_resync_time_is_real():
     h = auth("viewer")
     seen = {client.get("/api/v1/twin/status", headers=h).json()["lastResyncAt"] for _ in range(2)}
-    assert len(seen) == 1, "no resync happened between the two calls"
+    assert seen == {None}, "nobody has resynced yet"
+    done = client.post("/api/v1/twin/resync", headers=auth("approver")).json()
+    status = client.get("/api/v1/twin/status", headers=h).json()
+    assert status["lastResyncAt"] == done["timestamp"]
+    other = client.get("/api/v1/twin/status?cluster=prod-us-1", headers=h).json()
+    assert other["lastResyncAt"] is None
 
 
-@gap("the rollback record counts as another promotion")
 def test_rolling_back_does_not_dilute_the_bad_promotion_rate():
     h = auth("approver")
     before = client.get("/api/v1/metrics/bad-promotion-rate", headers=h).json()
@@ -81,7 +87,6 @@ def test_rolling_back_does_not_dilute_the_bad_promotion_rate():
     assert after["totalPromotions"] == before["totalPromotions"]
 
 
-@gap("overriding to rejected leaves the fix applied but marks the incident rejected")
 def test_a_fix_in_production_cannot_be_marked_rejected():
     res = client.post(
         "/api/v1/decisions/dec-001/override",
@@ -92,7 +97,6 @@ def test_a_fix_in_production_cannot_be_marked_rejected():
     assert res.status_code == 409 or not applied
 
 
-@gap("a page the webhook never accepted is still marked as paged, so nobody retries it")
 def test_a_failed_page_is_tried_again(monkeypatch):
     import asyncio
 
@@ -104,3 +108,17 @@ def test_a_failed_page_is_tried_again(monkeypatch):
     monkeypatch.setattr(sla_worker, "send_page", webhook_down)
     first = asyncio.run(sla_worker.check_once())
     assert first and asyncio.run(sla_worker.check_once()) == first
+
+    def actions():
+        entries = store.all_audit_entries("decision")
+        return sorted(e.action for e in entries if "sla_page" in e.action)
+
+    assert actions() == ["escalation.sla_page_failed"] * len(first), "reported once, not each try"
+
+    async def webhook_up(body, url=""):
+        return True
+
+    monkeypatch.setattr(sla_worker, "send_page", webhook_up)
+    assert asyncio.run(sla_worker.check_once()) == first, "and it gets through once it can"
+    assert asyncio.run(sla_worker.check_once()) == []
+    assert actions().count("escalation.sla_paged") == len(first)
