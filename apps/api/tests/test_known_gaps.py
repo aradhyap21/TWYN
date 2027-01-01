@@ -71,7 +71,6 @@ def test_sso_still_links_a_verified_email_in_a_trusted_domain(idp):  # noqa: F81
 # ── Wrong information ──
 
 
-@gap("readyz answers 200 when degraded, so Kubernetes keeps sending traffic")
 def test_a_degraded_replica_is_not_ready(monkeypatch):
     monkeypatch.setattr(store.target, "ping", lambda: False)
     assert client.get("/readyz").status_code == 503
