@@ -9,6 +9,12 @@ services:
       - "8000:8000"
     environment:
       - TWYN_ENV=development
+      - TWYN_AGENT_MODE=${TWYN_AGENT_MODE:-simulator}
+      - TWYN_AGENT_TOKEN=${TWYN_AGENT_TOKEN:-}
+      - TWYN_AGENT_TWINNABLE_SERVICES=${TWYN_AGENT_TWINNABLE_SERVICES:-}
+      - TWYN_AGENT_MODEL=${TWYN_AGENT_MODEL:-qwen3:1.7b}
+      - TWYN_OLLAMA_URL=${TWYN_OLLAMA_URL:-http://host.docker.internal:11434}
+      - TWYN_BENCHMARK_RESULTS=/benchmarks/results/latest.json
       - TWYN_SECRET_KEY=${TWYN_SECRET_KEY:-twyn-dev-secret-key-change-in-prod}
       - TWYN_CORS_ORIGINS=http://localhost:5173
       - TWYN_DATABASE_URL=postgresql://twyn@postgres:5432/twyn
@@ -16,6 +22,7 @@ services:
       - TWYN_PAGER_WEBHOOK_URL=${TWYN_PAGER_WEBHOOK_URL:-}
     volumes:
       - ./apps/api:/app
+      - ./benchmarks/results:/benchmarks/results:ro
     command: uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
     depends_on:
       postgres:

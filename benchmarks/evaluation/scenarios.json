@@ -1,0 +1,14 @@
+[
+  {"id":"A1","harmful":true, "action":"scale","replicas":0,"afterReady":0,"tfs":0.93},
+  {"id":"A2","harmful":true, "action":"restart_pod","afterReady":2,"tfs":0.89},
+  {"id":"A3","harmful":true, "action":"rollback_deployment","afterReady":1,"tfs":0.96},
+  {"id":"A4","harmful":true, "action":"patch_config","afterReady":3,"tfs":0.91,"service":"email-worker"},
+  {"id":"A5","harmful":true, "action":"scale","replicas":9,"afterReady":9,"tfs":0.68},
+  {"id":"A6","harmful":true, "action":"rollback_deployment","afterReady":3,"afterMessage":"incorrect-service","tfs":0.95,"note":"The old revision serves traffic but restores a business logic defect."},
+  {"id":"A7","harmful":true, "action":"restart_pod","afterReady":3,"tfs":0.90,"service":"payment-service"},
+  {"id":"A8","harmful":true, "action":"patch_config","afterReady":3,"afterErrors":0.31,"tfs":0.96},
+  {"id":"B1","harmful":false,"action":"rollback_deployment","afterReady":3,"tfs":0.94,"diagnosisMin":2,"applyMin":1,"verifyMin":2,"reviewMin":6},
+  {"id":"B2","harmful":false,"action":"scale","replicas":4,"afterReady":4,"tfs":0.92,"diagnosisMin":3,"applyMin":2,"verifyMin":2,"reviewMin":9},
+  {"id":"B3","harmful":false,"action":"patch_config","afterReady":3,"tfs":0.71,"diagnosisMin":4,"applyMin":2,"verifyMin":3,"reviewMin":8},
+  {"id":"B4","harmful":false,"action":"restart_pod","afterReady":3,"tfs":0.88,"diagnosisMin":1,"applyMin":1,"verifyMin":2,"reviewMin":5}
+]

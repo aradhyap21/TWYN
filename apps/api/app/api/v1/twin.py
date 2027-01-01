@@ -2,29 +2,40 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import os
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from app.api.deps import get_current_user, require_role
-from app.models.audit import AuditEntry, AuditEntityType
+from app.api.deps import can_see_cluster, get_current_user, require_role
+from app.core.events import event_bus
+from app.db.store import store
+from app.models.audit import AuditEntityType, AuditEntry
 from app.models.auth import User, UserRole
 from app.models.twin import DriftReport, DriftSource, TwinFidelitySnapshot, TwinStatus
-from app.core.events import event_bus
 from app.services.trust_scorer import compute_tfs
-from app.twin.provider import get_fidelity_source
-from app.db.store import store
+from app.twin.provider import backend, get_fidelity_source
 
 router = APIRouter(prefix="/twin", tags=["twin"])
 
 
+def _target(cluster, user):
+    if backend() != "kube":
+        return cluster or "prod-eu-1"
+    configured = os.getenv("TWYN_PROD_CLUSTER", "twyn-prod")
+    if cluster and cluster != configured or not can_see_cluster(user, configured):
+        raise HTTPException(404, "Unknown cluster")
+    return configured
+
+
 @router.get("/status", response_model=TwinStatus)
 async def get_twin_status(
-    cluster: str = Query("prod-eu-1", description="Cluster name"),
+    cluster: str | None = Query(None, description="Cluster name"),
     current_user: User = Depends(get_current_user),
 ) -> TwinStatus:
     """Retrieve current digital twin health and live TFS breakdown."""
+    cluster = _target(cluster, current_user)
     latest = store.get_latest_tfs()
     policy = store.get_policy()
     threshold = policy.tfs_threshold if policy else 0.80
@@ -38,20 +49,34 @@ async def get_twin_status(
             "twinStability": latest.twin_stability,
         }
     else:
-        tfs_val = 0.87
-        components = {
-            "trafficSimilarity": 0.91,
-            "configParity": 0.95,
-            "dataFreshnessSeconds": 340.0,
-            "twinStability": 0.80,
-        }
-
+        tfs_val = 0.0
+        components = dict(
+            trafficSimilarity=0, configParity=0, dataFreshnessSeconds=3600, twinStability=0
+        )
+    synced = next(
+        (
+            a.timestamp
+            for a in store.all_audit_entries("dry_run")
+            if a.action == "twin.resynced" and a.entity_id == f"resync-{cluster}"
+        ),
+        None,
+    )
+    source = "simulated"
+    if backend() == "kube":
+        source = "database lag" if os.getenv("TWYN_DATA_LAG_QUERY") else "time since sync"
+        stamp = await get_fidelity_source().last_sync()
+        synced = stamp.isoformat() if stamp else synced
     return TwinStatus(
         cluster=cluster,
         tfs=tfs_val,
         components=components,
         threshold=threshold,
-        lastResyncAt=datetime.now(timezone.utc).isoformat(),
+        lastResyncAt=synced,
+        backend=backend(),
+        freshnessSource=source,
+        twinCluster=os.getenv("TWYN_TWIN_CLUSTER", "twyn-twin")
+        if backend() == "kube"
+        else "twin-eu-1",
     )
 
 
@@ -61,15 +86,17 @@ async def get_fidelity_history(
     current_user: User = Depends(get_current_user),
 ) -> list[TwinFidelitySnapshot]:
     """Retrieve time series history of Twin Fidelity Scores and subcomponents."""
+    _target(None, current_user)
     return store.get_tfs_history(limit=limit)
 
 
 @router.post("/resync", response_model=dict[str, str])
 async def resync_twin(
-    cluster: str = Query("prod-eu-1", description="Target cluster"),
+    cluster: str | None = Query(None, description="Target cluster"),
     current_user: User = Depends(require_role(UserRole.APPROVER, UserRole.ADMIN)),
 ) -> dict[str, str]:
     """Force an immediate digital twin resync from production (config + sanitized data)."""
+    cluster = _target(cluster, current_user)
     now_iso = datetime.now(timezone.utc).isoformat()
     policy = store.get_policy()
 
@@ -123,45 +150,53 @@ async def resync_twin(
 
 @router.get("/drift-report", response_model=DriftReport)
 async def get_drift_report(
-    cluster: str = Query("prod-eu-1", description="Cluster name"),
+    cluster: str | None = Query(None, description="Cluster name"),
     current_user: User = Depends(get_current_user),
 ) -> DriftReport:
     """Human-readable breakdown of current drift sources between prod and twin."""
+    cluster = _target(cluster, current_user)
     latest = store.get_latest_tfs()
-    sources = [
-        DriftSource(
-            component="Traffic Mirroring",
-            description="Synthetic load generator replicating 91% of production request pattern distribution",
-            severity="low",
-            currentValue=latest.traffic_similarity if latest else 0.91,
-            expectedValue=1.0,
-        ),
-        DriftSource(
-            component="Config Parity",
-            description="2 ConfigMaps in staging namespace have minor key drifts compared to prod",
-            severity="low",
-            currentValue=latest.config_parity if latest else 0.95,
-            expectedValue=1.0,
-        ),
-        DriftSource(
-            component="Data Freshness",
-            description="Sanitized database replica lag is approximately ~5.6 minutes behind master",
-            severity="medium",
-            currentValue=latest.data_freshness_seconds if latest else 340.0,
-            expectedValue=0.0,
-        ),
-        DriftSource(
-            component="Twin Stability",
-            description="Worker node pod churn in twin cluster within normal thresholds (0.88)",
-            severity="low",
-            currentValue=latest.twin_stability if latest else 0.88,
-            expectedValue=1.0,
-        ),
-    ]
-
+    sources = []
+    if latest:
+        for title, value, goal, text in [
+            (
+                "Traffic similarity",
+                latest.traffic_similarity,
+                1,
+                "Similarity of request distributions",
+            ),
+            (
+                "Config parity",
+                latest.config_parity,
+                1,
+                "Fraction of matching workload configurations",
+            ),
+            (
+                "Data freshness",
+                latest.data_freshness_seconds,
+                0,
+                "Seconds of replica lag"
+                if os.getenv("TWYN_DATA_LAG_QUERY")
+                else "Seconds since sync",
+            ),
+            ("Twin stability", latest.twin_stability, 1, "Node readiness and system pod stability"),
+        ]:
+            sources.append(
+                DriftSource(
+                    component=title,
+                    description=f"{text} = {value:g}",
+                    severity="low" if value == goal else "medium",
+                    currentValue=value,
+                    expectedValue=goal,
+                )
+            )
     return DriftReport(
         cluster=cluster,
         generatedAt=datetime.now(timezone.utc).isoformat(),
         driftSources=sources,
-        summary="Digital twin is currently within acceptable fidelity bounds. No critical drift sources detected.",
+        summary=(
+            f"{backend()} sample at {latest.timestamp}. Fidelity {latest.tfs:.4f}."
+            if latest
+            else "Waiting for the first measurement."
+        ),
     )

@@ -36,6 +36,7 @@ class Client:
     socket: WebSocket
     user: User
     jti: Optional[str]
+    token: str = ""
 
 
 class ConnectionManager:
@@ -76,6 +77,16 @@ class ConnectionManager:
         cluster = cluster_of_event(payload)
         message = {"type": event_type, "payload": payload}
         for c in list(self.clients):
+            if c.token:
+                try:
+                    c.user = user_from_token(c.token)
+                except Exception:
+                    self.disconnect(c.socket)
+                    try:
+                        await c.socket.close(code=UNAUTHORIZED, reason="Session ended")
+                    except Exception:
+                        pass
+                    continue
             if cluster is not None and not can_see_cluster(c.user, cluster):
                 continue
             try:
@@ -103,7 +114,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         await websocket.close(code=UNAUTHORIZED, reason="Sign in required")
         return
 
-    client = Client(websocket, user, jti)
+    client = Client(websocket, user, jti, token)
     manager.add(client)
     try:
         await websocket.send_json(

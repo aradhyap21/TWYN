@@ -59,6 +59,10 @@ def _problem(h: HealthSnapshot, rolled_out: bool, restarted: bool) -> Optional[s
         return (
             f"{h.crashing_pods} pod(s) crashing, {h.ready_replicas} of {h.desired_replicas} ready"
         )
+    if not h.signals_complete or h.response_ok is False:
+        return "Service response incorrect or required telemetry missing"
+    if max(h.latency_p99_ms or 0, h.probe_ms or 0) > h.max_latency_ms:
+        return "Service latency above the verification limit"
     if h.error_rate is not None and h.error_rate > HEALTHY_ERROR_RATE:
         return f"{h.error_rate:.0%} of requests failing"
     if restarted:

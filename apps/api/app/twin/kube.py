@@ -15,6 +15,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import math
 import time
 import uuid
 from dataclasses import dataclass
@@ -25,7 +26,8 @@ from app.models.cluster import ClusterEvent, ClusterInfo, DeploymentInfo, NodeIn
 from app.models.dry_run import DryRunOutcome, DryRunResult
 from app.models.proposal import ActionType, FixProposal
 from app.twin import outcome as rules
-from app.twin.contracts import FidelityInputs, HealthSnapshot, UnknownClusterError
+from app.twin.contracts import FidelityInputs, HealthSnapshot, ResponseContract, UnknownClusterError
+from app.twin.mutations import execute
 from app.twin.prometheus import PrometheusClient, cosine_similarity
 
 logger = logging.getLogger(__name__)
@@ -56,6 +58,7 @@ class KubeSettings:
     latency_p99_query: Optional[str] = None
     traffic_query: Optional[str] = None  # must return one series per service
     data_lag_query: Optional[str] = None
+    response_contracts: dict[str, ResponseContract] | None = None
 
 
 def _now() -> str:
@@ -186,6 +189,49 @@ async def measure(
         err = await prom.scalar(s.error_rate_query, fmt)
         lat = await prom.scalar(s.latency_p99_query, fmt)
         h = dataclasses.replace(h, error_rate=err, latency_p99_ms=lat)
+    if s.response_contracts is not None:
+        contract = s.response_contracts.get(name)
+        ok, elapsed = False, None
+        if contract and ns == s.namespace:
+            try:
+                start = time.monotonic()
+                core = clients.core(cluster)
+                args = [f"http:{name}:80", ns]
+                get_service = core.connect_get_namespaced_service_proxy
+                if contract.path:
+                    get_service = core.connect_get_namespaced_service_proxy_with_path
+                    args.append(contract.path)
+                raw = await asyncio.to_thread(
+                    get_service,
+                    *args,
+                    _preload_content=False,
+                    _request_timeout=2,
+                )
+                try:
+                    data = raw.read(65537)
+                    ok = (
+                        raw.status == 200
+                        and len(data) <= 65536
+                        and contract.matches(json.loads(data))
+                    )
+                finally:
+                    raw.close()
+                elapsed = round((time.monotonic() - start) * 1000, 2)
+            except Exception:
+                logger.warning("Service check unavailable for %s/%s", ns, name)
+        complete = bool(
+            contract
+            and elapsed is not None
+            and h.error_rate is not None
+            and (not s.latency_p99_query or h.latency_p99_ms is not None)
+        )
+        h = dataclasses.replace(
+            h,
+            response_ok=ok,
+            probe_ms=elapsed,
+            signals_complete=complete,
+            max_latency_ms=contract.max_latency_ms if contract else rules.MAX_LATENCY_MS,
+        )
     return h, dep
 
 
@@ -532,6 +578,7 @@ class KubeDryRunner:
                 completedAt=_now(),
                 outcome=outcome,
                 healthDelta=delta or {},
+                checks=notes.get("checks", {}),
                 tfsAtDecision=current_tfs,
             )
 
@@ -553,17 +600,25 @@ class KubeDryRunner:
                 state = await asyncio.to_thread(
                     state_of, prod_apps, prod_core, proposal, self.s.namespace
                 )
-                await asyncio.to_thread(record_verified_state, core, proposal.id, ns, state)
+                await execute(
+                    "record_verification",
+                    lambda: record_verified_state(core, proposal.id, ns, state),
+                )
                 if self.s.sync_before_dry_run:
                     # Config first: pods read it when the synced template starts them.
-                    await asyncio.to_thread(sync_config_of, prod_apps, prod_core, core, name, ns)
-                    await asyncio.to_thread(sync_from_prod, prod_apps, apps, name, ns)
+                    await execute(
+                        "sync_config", lambda: sync_config_of(prod_apps, prod_core, core, name, ns)
+                    )
+                    await execute(
+                        "sync_workload", lambda: sync_from_prod(prod_apps, apps, name, ns)
+                    )
                     # A broken release never finishes rolling out, so don't wait the full time.
                     await self._wait_rollout(name, ns, min(self.s.settle_timeout_s, 60.0))
                 await self._wait_for_incident(name, ns)
                 before, before_restarts = await self._observe(name, ns)
-                change = await asyncio.to_thread(
-                    apply_action, apps, core, proposal, self.s.namespace, prod_apps
+                change = await execute(
+                    "twin_" + proposal.action_type.value,
+                    lambda: apply_action(apps, core, proposal, self.s.namespace, prod_apps),
                 )
                 settled = await self._wait_rollout(name, ns)
                 after, after_restarts = await self._observe(name, ns)
@@ -577,9 +632,26 @@ class KubeDryRunner:
 
         outcome = rules.classify(before, before_restarts, after, after_restarts)
         delta = rules.health_delta(before, after)
-        if not settled and outcome == DryRunOutcome.NO_EFFECT:
+        if not settled and outcome in (DryRunOutcome.NO_EFFECT, DryRunOutcome.CONFIRMED_FIX):
             outcome = DryRunOutcome.TIMED_OUT
-        return result(outcome, delta, change=change, settled=settled)
+        if not before.signals_complete and before.ready_ratio >= 1 and not before.crashing_pods:
+            outcome = DryRunOutcome.INCONCLUSIVE
+        return result(
+            outcome,
+            delta,
+            change=change,
+            settled=settled,
+            checks={
+                "settled": settled,
+                "responseContract": self.s.response_contracts[name].model_dump()
+                if self.s.response_contracts and name in self.s.response_contracts
+                else None,
+                "before": dataclasses.asdict(before),
+                "after": dataclasses.asdict(after),
+                "maxLatencyMs": after.max_latency_ms,
+                "sourceState": state,
+            },
+        )
 
 
 # ── FidelitySource ──────────────────────────────────────────────────────────────────────
@@ -641,14 +713,20 @@ class KubeFidelitySource:
     async def _data_lag(self, notes: dict[str, str]) -> float:
         if self.twin_prom and self.s.data_lag_query:
             v = await self.twin_prom.scalar(self.s.data_lag_query, {})
-            if v is not None:
-                return round(v, 1)
+            if v is not None and math.isfinite(v) and v >= 0:
+                return v
+        if self.s.data_lag_query:
+            notes["dataFreshness"] = "configured lag unavailable"
+            return 3600.0
         synced_at = await asyncio.to_thread(self._synced_at)
         if synced_at is not None:
             notes["dataFreshness"] = "time since the twin was last resynced from production"
             return round(max(0.0, (datetime.now(timezone.utc) - synced_at).total_seconds()), 1)
         notes["dataFreshness"] = "never resynced and no data-lag metric; assuming stale"
         return 3600.0
+
+    async def last_sync(self):
+        return await asyncio.to_thread(self._synced_at)
 
     def _synced_at(self) -> Optional[datetime]:
         try:
@@ -659,13 +737,15 @@ class KubeFidelitySource:
             return None
 
     async def resync(self) -> None:
-        await asyncio.to_thread(
-            resync_namespace,
-            self.k.apps(self.s.prod_cluster),
-            self.k.core(self.s.prod_cluster),
-            self.k.apps(self.s.twin_cluster),
-            self.k.core(self.s.twin_cluster),
-            self.s.namespace,
+        await execute(
+            "resync",
+            lambda: resync_namespace(
+                self.k.apps(self.s.prod_cluster),
+                self.k.core(self.s.prod_cluster),
+                self.k.apps(self.s.twin_cluster),
+                self.k.core(self.s.twin_cluster),
+                self.s.namespace,
+            ),
         )
 
     def _stability(self) -> float:

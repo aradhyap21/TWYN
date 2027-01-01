@@ -12,7 +12,7 @@ infra/
 │   ├── workloads/            # Demo services in the `production` namespace (podinfo)
 │   ├── monitoring/           # One Prometheus per cluster
 │   ├── traffic/              # Synthetic traffic (users in prod, replay in the twin)
-│   ├── rbac/                 # Twyn's three accounts, setup.sh to create them, check.sh to prove them
+│   ├── rbac/                 # Twyn's seven accounts, setup.sh to create them, check.sh to prove them
 │   └── twin-isolation/       # NetworkPolicies fencing in the twin + check.sh to prove it
 ├── chaos/inject.sh           # crashloop | oom | cpu | heal
 └── tests/
@@ -98,7 +98,7 @@ off), by the same definition of healthy as a dry-run:
 - **The deployment stays locked meanwhile**, so another fix on it answers `409`. A person can still roll back.
 - **It never overwrites newer work.** If someone deployed since the fix, the rollback is refused and the page says so.
 - **It survives restarts.** Any replica picks up a watch that was cut off, for fixes under an hour old.
-- **Without an error rate** (no Prometheus, or no traffic to measure) it goes by pods and restarts only, like a dry-run.
+- **Missing error-rate data** prevents verification on the configured Kubernetes backend.
 
 ### Dry-run outcomes
 
@@ -110,8 +110,10 @@ off), by the same definition of healthy as a dry-run:
 | healthy | healthy | `inconclusive` |
 | healthy | unhealthy | `made_worse` |
 
-Healthy means every replica ready, no restarts during the observation window and, when
-Prometheus is wired, an error rate under 2%.
+Healthy means all replicas ready, no crashes or restarts, and errors at or below 2%.
+Kubernetes requires a completed rollout, the configured HTTP 200 JSON message and
+a probe time of at most 1,000 ms. When configured, p99 latency must also meet that
+limit. A failed sample during observation blocks automatic promotion.
 
 ## Twin isolation
 
@@ -123,24 +125,129 @@ are all unreachable.
 
 ## Who may do what
 
-Twyn never uses your admin access. `up.sh` runs [`k8s/rbac/setup.sh`](k8s/rbac/setup.sh), which
-creates three accounts and writes a kubeconfig for each to `~/.kube/twyn/`. `twin.env` points the
+Use a separate account for each job. `up.sh` runs [`k8s/rbac/setup.sh`](k8s/rbac/setup.sh), which
+creates seven accounts and writes a kubeconfig for each to `~/.kube/twyn/`. `twin.env` points the
 API at them.
 
 | Account | Exists in | Can change | Used for |
 |---|---|---|---|
+| `twyn-agent` | production | nothing | Deployment, pod, pod log and event diagnostics limited to the workload namespace |
 | `twyn-reader` | both | nothing | Cluster page, reading production for a dry-run, watching production after a fix |
 | `twyn-dry-runner` | the twin | deployments, scale and ConfigMaps in `production`, and that namespace's annotations | dry-runs and resync |
-| `twyn-applier` | production | deployments, scale and ConfigMaps in `production` | the Promotion Service, nothing else |
+| `twyn-applier` | production | deployment patch | release rollback |
+| `twyn-restart` | production | deployment patch | restart |
+| `twyn-scale` | production | scale and deployment patches | capacity changes and undo annotations |
+| `twyn-config` | production | ConfigMap and deployment updates | reviewed configuration and restart |
 
 - **None can read Secrets, delete anything, or change another namespace.**
 - **The dry-runner can't touch production.** Production doesn't know the account.
 - **Tokens last 30 days.** Run `setup.sh` again to renew them. They are secrets: never commit them.
-- **A missing file stops the API**, instead of quietly falling back to your own access. If the variables aren't set at all, your access is used and the API logs a warning.
+- **A missing file stops the API**, instead of quietly falling back to your own access. Unset credentials also stop the operation.
 - **What this can't stop:** Kubernetes can't limit *which part* of a deployment an account changes. Whoever holds the applier's token could run any image in `production`, so guard it like a production password.
 
-## Not done yet
+## Automatic intake
 
-- Terraform for EKS or GKE (the kind setup is the local stand-in).
-- A data-lag metric from a real sanitised database replica (`TWYN_DATA_LAG_QUERY` is ready for it).
-- Docker images and a deploy pipeline.
+Use only with an isolated pair that you intend to change. Run the RBAC setup again after
+upgrading. Load `infra/kind/twin.env` with shell auto-export and configure the API with
+PostgreSQL, Redis, a random agent token and an Ollama model. Use a fresh database to
+avoid mixing old demo users with the live pairing. In the API environment set
+
+```sh
+export TWYN_AGENT_MODE=ollama TWYN_RUN_SIMULATOR=false TWYN_RUN_TFS=true
+export TWYN_MONITOR_SERVICES=user-auth-service,payment-service
+export TWYN_AGENT_TWINNABLE_SERVICES=user-auth-service
+export TWYN_AUTO_EVALUATE=true
+```
+
+Both monitoring and automatic evaluation are opt-in. Automatic evaluation authorizes
+**real changes** when the policy and evidence permit them. Start the API and web app,
+sign in and resync once as an approver. In the isolated kind source run
+`CONTEXT=kind-twyn-prod infra/chaos/inject.sh crashloop user-auth-service`.
+Follow the incident in the dashboard through the verified recovery event.
+
+Polling samples crash state, CPU and errors. The default 0.18 core threshold targets
+the demo's 200m CPU limit. One signal per deployment generation and service creates
+one incident. For recurring events on an unchanged revision, submit a distinct
+`alertId` to the authenticated incidents endpoint. Retry concurrent deliveries on 409.
+PostgreSQL stores accepted incidents. Short-lived faults between polls can be missed.
+Review CPU evidence under Approvals and supply a reviewed proposal via the API or
+cancel remediation once triaged. Sensitive actions always require human review.
+
+Configure `TWYN_RESPONSE_CONTRACTS` as a JSON map from service to expected message
+and scope the service proxy Role to the same targets. Extend checks before using
+other protocols or business invariants. With no `TWYN_DATA_LAG_QUERY`, freshness
+is time since the last sync. Configure actual replica lag for workloads with data.
+The API uses private MCP tools bound to preselected operations and per-action credentials.
+Kubernetes RBAC still permits deployment changes beyond individual fields. Use admission
+controls and separate execution services where process isolation is required.
+
+## Cloud preparation
+
+The [GKE module](terraform/gke/main.tf) defines two regional clusters on separate VPCs
+with private nodes. Run `terraform init -backend=false` and `terraform validate` there
+for a local check. Before planning, configure state storage, enable GKE and compute APIs,
+provide project, region, administrative CIDR and node identity, and review regional cost.
+Supply private registry access, network policy, observability, secrets and the application
+Deployments separately. Validate actual isolation before connecting a source.
+
+The manual [release workflow](../.github/workflows/release.yml) requires main, successful
+CI and the production GitHub environment. Configure required reviewers, `API_URL`
+(HTTPS origin), `RELEASE_CONTEXT` and the environment secret `RELEASE_KUBECONFIG_BASE64`
+for a reachable control-plane cluster. Grant release access only to the existing
+`twyn-system/twyn-api` and `twyn-system/twyn-web` Deployments with containers named
+`api` and `web`, ports 8000 and 8080, readiness probes, CORS and GHCR pull access.
+It builds SHA-tagged images and attempts to restore previous images after a rollout
+failure. Test this in staging with migrations and restore procedures before production.
+
+## Production bootstrap
+
+Provision PostgreSQL and Redis with backups, a verified restore procedure and restricted
+network access. Use TLS for both connections and for browser and identity-provider endpoints.
+Configure `TWYN_ENV=production`, `TWYN_SEED_DEMO=false`, `TWYN_DB_AUTO_MIGRATE=false`,
+`TWYN_DATABASE_URL`, `TWYN_REDIS_URL`, `TWYN_SECRET_KEY`, `TWYN_TWIN_BACKEND=kube`
+and the scoped kubeconfigs. The API requires an initialized policy and a positive
+post-promotion watch duration.
+
+Run the candidate's `python -m app.cli migrate` as a separate release step. PostgreSQL
+serializes concurrent migration invocations. Review schema compatibility with the prior
+image before rolling out because restoring containers leaves the migrated schema in place.
+On an empty database, provide a reviewed policy JSON to
+`python -m app.cli initialize-policy POLICY.json`. The file uses the same fields as GET
+`/api/v1/policies`. Initialize only once, and use the policy API for later changes.
+
+The release script checks rollout readiness and verifies restoration of the prior image
+references when a release fails. Publish immutable image references if you need an exact
+rollback. Exit code 1 means the deployment failed and restoration passed. Exit code 2
+means restoration also failed and requires operator intervention.
+
+### Stateful and application checks
+
+The object form of `TWYN_RESPONSE_CONTRACTS` sets a relative GET path, a dot-separated JSON
+field, an expected string, integer or boolean, and a latency budget in milliseconds. The
+legacy string remains shorthand for the root endpoint with a matching `message` field.
+
+```json
+{"orders":{"path":"health/business","field":"checks.canRead","equals":true,"max_latency_ms":350}}
+```
+
+The twin and recovery watcher require HTTP 200. Both check response time and also check
+p99 when a p99 query is configured. The endpoint must be read-only and scoped by the
+service proxy Role.
+
+For a data-bearing pairing, set `TWYN_MAX_DATA_LAG_SECONDS` below 3600 with
+`TWYN_DATA_LAG_QUERY`. The decision and application checks require measured lag below
+the configured budget regardless of the weighted score. Use a continuously emitted
+heartbeat that travels with the sanitized data. The PromQL expression should return one
+value in seconds and exclude stale export samples. Verify that paused replay, exporter
+loss and invalid metrics block automated changes in the intended environment.
+
+Configure `TWYN_PAGER_WEBHOOK_URL` to the approved receiver. An overdue escalation is
+recorded as delivered after HTTP acknowledgement. Multiple workers share a database
+claim that expires after 60 seconds. Receivers should deduplicate the stable
+`Idempotency-Key` when a worker exits or a response times out after delivery.
+
+On multi-node kind, the bootstrap also allows the twin control-plane IP to reach only
+the three reviewed demo services on TCP 9898 so Kubernetes service proxy checks can
+reach pods on another node. Run the isolation probes again after changing these rules.
+For GKE, confirm the observed source address and network policy enforcement in staging
+before admitting probe traffic.

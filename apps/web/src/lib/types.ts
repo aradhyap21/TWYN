@@ -96,7 +96,10 @@ export interface TwinStatus {
     twinStability: number;
   };
   threshold: number;
-  lastResyncAt: string;
+  lastResyncAt: string | null;
+  backend?: string;
+  twinCluster?: string;
+  freshnessSource?: string;
 }
 
 export interface DriftSource {
@@ -209,7 +212,7 @@ export interface MttrMetrics {
   sampleCount: number;
   twynGateSamples?: number;
   approvalGateSamples?: number;
-  /** live | benchmark | live+benchmark | none */
+  /** live | demo | benchmark | live+benchmark | demo+benchmark | none */
   source?: string;
 }
 

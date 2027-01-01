@@ -9,6 +9,22 @@ test("a wrong password is refused", async ({ page }) => {
   await expect(page).toHaveURL(/\/login/);
 });
 
+test("a single-use SSO code opens the requested page", async ({ page, request }) => {
+  const accessToken = await apiToken(request, "approver");
+  let exchanges = 0;
+  await page.route("**/api/v1/auth/sso/exchange", async (route) => {
+    exchanges += 1;
+    await route.fulfill({
+      status: exchanges === 1 ? 200 : 401,
+      json: exchanges === 1 ? { accessToken } : { detail: "Code used" },
+    });
+  });
+  await page.goto("/login#sso_code=browser-test&returnTo=%2Fincidents");
+  await expect(page).toHaveURL(/\/incidents$/);
+  await expect(page.getByRole("heading", { name: "Incidents", exact: true })).toBeVisible();
+  expect(exchanges).toBe(1);
+});
+
 test("signing out ends the session on the server", async ({ page, request }) => {
   await signedIn(page, "viewer");
   const token = await page.evaluate(() => localStorage.getItem("twyn_auth_token"));

@@ -5,20 +5,29 @@ Pure functions, so the rules can be unit-tested without a cluster.
 
 from __future__ import annotations
 
+import math
+from dataclasses import replace
+
 from app.models.dry_run import DryRunOutcome
 from app.twin.contracts import HealthSnapshot
 
 # A deployment counts as healthy when every replica is ready, nothing restarted during the
 # observation window and (when Prometheus is wired) the error rate is low.
 HEALTHY_ERROR_RATE = 0.02
+MAX_LATENCY_MS = 1000.0
 # How much worse the error rate must get before we call the fix harmful.
 WORSE_ERROR_MARGIN = 0.05
 
 
 def is_healthy(h: HealthSnapshot, restarts_during_window: int) -> bool:
+    if h.response_ok is False or not h.signals_complete:
+        return False
+    for latency in (h.latency_p99_ms, h.probe_ms):
+        if latency is not None and not 0 <= latency <= h.max_latency_ms:
+            return False
     if h.ready_ratio < 1.0 or h.crashing_pods > 0 or restarts_during_window > 0:
         return False
-    if h.error_rate is not None and h.error_rate > HEALTHY_ERROR_RATE:
+    if h.error_rate is not None and not 0 <= h.error_rate <= HEALTHY_ERROR_RATE:
         return False
     return True
 
@@ -59,6 +68,12 @@ def classify(
         and after.error_rate - before.error_rate > WORSE_ERROR_MARGIN
     )
 
+    if not after.signals_complete or (
+        before.latency_p99_ms is not None and after.latency_p99_ms is None
+    ):
+        return DryRunOutcome.INCONCLUSIVE
+    if after.response_ok is False or (before.response_ok is True and after.response_ok is None):
+        return DryRunOutcome.MADE_WORSE
     if was_healthy:
         # The twin never showed the incident, so it cannot vouch for the fix.
         return DryRunOutcome.MADE_WORSE if not now_healthy else DryRunOutcome.INCONCLUSIVE
@@ -71,11 +86,25 @@ def classify(
 
 def worst(samples: list[HealthSnapshot]) -> HealthSnapshot:
     """The least healthy of several samples taken across an observation window."""
-    return min(
-        samples,
-        key=lambda h: (
-            h.ready_ratio,
-            -h.crashing_pods,
-            -(h.error_rate or 0.0),
+
+    # Different requests can fail different checks. Preserve each failure.
+    def peak(field):
+        values = [getattr(h, field) for h in samples if getattr(h, field) is not None]
+        return max(values, default=None)
+
+    checks = [s.response_ok for s in samples if s.response_ok is not None]
+    return replace(
+        min(samples, key=lambda s: s.ready_ratio),
+        crashing_pods=max(s.crashing_pods for s in samples),
+        latency_p99_ms=peak("latency_p99_ms"),
+        error_rate=peak("error_rate"),
+        probe_ms=peak("probe_ms"),
+        response_ok=all(checks) if checks else None,
+        signals_complete=all(s.signals_complete for s in samples)
+        and all(
+            math.isfinite(v)
+            for h in samples
+            for v in (h.error_rate, h.probe_ms, h.latency_p99_ms)
+            if v is not None
         ),
     )

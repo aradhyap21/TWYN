@@ -417,11 +417,11 @@ function RecentTests() {
   );
 }
 
-function Isolation({ lagSeconds, lastResync }: { lagSeconds?: number; lastResync?: string }) {
+function Isolation({ lagSeconds, lastResync, source }: { source?: string; lagSeconds?: number; lastResync?: string }) {
   const items: [typeof Lock, string, string][] = [
-    [Lock, "No route to production", "The twin runs on its own network. It cannot reach production services or nodes."],
-    [Database, "Sanitised data copy", `A masked replica of production data, ${lagSeconds == null ? "refreshed continuously" : `${Math.round(lagSeconds)}s behind`}.`],
-    [Mail, "No outbound side effects", "Email, payment and third-party calls are stubbed. Nothing leaves the twin."],
+    [Lock, "Network isolation", "Verify egress restrictions with the cluster isolation probes."],
+    [Database, "Freshness", `${source ?? "Source unavailable"} · ${lagSeconds == null ? "pending" : `${Math.round(lagSeconds)}s`}`],
+    [Mail, "Outbound effects", "Confirm payment, email and other external calls are isolated before testing."],
     [Ban, "Read-only from this app", "Nobody changes either cluster from here. Changes go through a proposal and the gate."],
   ];
   return (
@@ -654,7 +654,7 @@ export function TwinViewPage() {
 
         <div className="flex flex-col gap-4">
           <RecentTests />
-          <Isolation lagSeconds={status?.components.dataFreshnessSeconds} lastResync={status?.lastResyncAt} />
+          <Isolation lagSeconds={status?.components.dataFreshnessSeconds} lastResync={status?.lastResyncAt ?? undefined} source={status?.freshnessSource} />
         </div>
       </div>
       )}

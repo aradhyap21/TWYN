@@ -1,5 +1,4 @@
-# Production only: the one account that can change it. Used by the Promotion Service and nothing
-# else. Apply after reader.yaml. It can't create or delete anything, or leave `production`.
+# applier handles rollback revisions only. The other three identities are action-specific.
 apiVersion: v1
 kind: ServiceAccount
 metadata: { name: twyn-applier, namespace: twyn-system }
@@ -12,14 +11,11 @@ rules:
     resources: [deployments]
     verbs: [get, patch, update]
   - apiGroups: [apps]
-    resources: [deployments/scale]
-    verbs: [patch]
-  - apiGroups: [apps]
     resources: [replicasets]
     verbs: [list]
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, list, patch]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -27,3 +23,72 @@ metadata: { name: twyn-applier, namespace: production }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-applier }
 subjects:
   - { kind: ServiceAccount, name: twyn-applier, namespace: twyn-system }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: twyn-restart, namespace: twyn-system }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: twyn-restart, namespace: production }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: twyn-restart, namespace: production }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-restart }
+subjects:
+  - { kind: ServiceAccount, name: twyn-restart, namespace: twyn-system }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: twyn-scale, namespace: twyn-system }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: twyn-scale, namespace: production }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, patch]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: twyn-scale, namespace: production }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-scale }
+subjects:
+  - { kind: ServiceAccount, name: twyn-scale, namespace: twyn-system }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: twyn-config, namespace: twyn-system }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: twyn-config, namespace: production }
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: twyn-config, namespace: production }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-config }
+subjects:
+  - { kind: ServiceAccount, name: twyn-config, namespace: twyn-system }

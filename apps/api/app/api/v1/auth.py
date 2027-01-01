@@ -8,12 +8,12 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
 from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel
 
 from app.api.deps import get_current_user, security
-from app.core.config import settings
 from app.core import oidc
+from app.core.config import settings
 from app.core.events import event_bus
 from app.core.security import create_access_token, hash_password, token_id, verify_password
 from app.db.store import store
@@ -130,8 +130,13 @@ async def sso_login(returnTo: Optional[str] = Query(None)) -> RedirectResponse:
         return _to_web(s, f"sso_error={quote(str(e))}")
     r = RedirectResponse(start.url, status_code=status.HTTP_302_FOUND)
     r.set_cookie(
-        oidc.STATE_COOKIE, start.cookie, max_age=oidc.STATE_SECONDS, httponly=True,
-        secure=s.redirect_uri.startswith("https://"), samesite="lax", path="/api/v1/auth/sso",
+        oidc.STATE_COOKIE,
+        start.cookie,
+        max_age=oidc.STATE_SECONDS,
+        httponly=True,
+        secure=s.redirect_uri.startswith("https://"),
+        samesite="lax",
+        path="/api/v1/auth/sso",
     )
     return r
 
@@ -155,14 +160,16 @@ async def sso_callback(
         st = oidc.read_state(twyn_sso, state or "")
         claims = await oidc.finish_login(s, code or "", st)
         person = oidc.map_claims(s, claims)
-        known = store.get_user_by_sso_identity(person.subject) or store.get_user_by_username(
-            person.username
-        )
+        known = store.get_user_by_sso_identity(person.subject)
         if not known and not s.auto_create:
             raise oidc.SsoError("You don't have a Twyn account yet; ask an admin to add you")
         user = user_service.provision_sso_user(
-            person.subject, person.username, person.display_name, person.role,
-            person.clusters, update_role=s.sync_roles,
+            person.subject,
+            person.username,
+            person.display_name,
+            person.role,
+            person.clusters,
+            update_role=s.sync_roles,
         )
         if not store.is_user_active(user.id):
             raise oidc.SsoError("This account is deactivated")

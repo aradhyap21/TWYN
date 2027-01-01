@@ -64,7 +64,7 @@ export function TwinPage() {
     ? [
         ["Traffic similarity", c.trafficSimilarity, w?.traffic, f2(c.trafficSimilarity), "Mirror traffic distribution vs production load"],
         ["Config parity", c.configParity, w?.configParity, f2(c.configParity), "ConfigMaps, env vars, Secrets and manifests"],
-        ["Data freshness", freshnessScore(c.dataFreshnessSeconds), w?.dataFreshness, `${Math.round(c.dataFreshnessSeconds)}s`, "Lag of the sanitised replica database"],
+        ["Data freshness", freshnessScore(c.dataFreshnessSeconds), w?.dataFreshness, `${Math.round(c.dataFreshnessSeconds)}s`, twin?.freshnessSource ?? "Freshness signal"],
         ["Twin stability", c.twinStability, w?.stability, f2(c.twinStability), "Node and pod churn inside the twin"],
       ]
     : [];
@@ -122,7 +122,7 @@ export function TwinPage() {
             <span className="text-fg-2">{s.description}</span>
           </div>
         ))}
-        {drift.data && <p className="px-4 pt-2 pb-3.5 text-[13px] text-fg-3">{drift.data.summary} The twin has no network path to production databases, payment gateways or email providers.</p>}
+        {drift.data && <p className="px-4 pt-2 pb-3.5 text-[13px] text-fg-3">{drift.data.summary}</p>}
       </Panel>
     </>
   );

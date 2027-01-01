@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Create Twyn's three accounts and write a kubeconfig for each to ~/.kube/twyn (or $OUT).
+# Create Twyn's scoped accounts and write a kubeconfig for each to ~/.kube/twyn (or $OUT).
 #
+#   agent.yaml        production workload observations and logs only
 #   reader.yaml       both clusters, read-only
 #   dry-runner.yaml   the twin only
 #   applier.yaml      production only
@@ -17,7 +18,11 @@ HOURS=${TOKEN_HOURS:-720}
 
 for ctx in "$PROD" "$TWIN"; do kubectl --context "$ctx" apply -f "$HERE/reader.yaml"; done
 kubectl --context "$TWIN" apply -f "$HERE/dry-runner.yaml"
+kubectl --context "$PROD" apply -f "$HERE/probe.yaml"
+sed 's/name: twyn-reader,/name: twyn-dry-runner,/' "$HERE/probe.yaml" | kubectl --context "$TWIN" apply -f -
 kubectl --context "$PROD" apply -f "$HERE/applier.yaml"
+
+kubectl --context "$PROD" apply -f "$HERE/agent.yaml"
 
 umask 077
 mkdir -p "$OUT"
@@ -45,4 +50,5 @@ write() {  # write <account> <context>...: a kubeconfig that reaches those clust
 
 write reader "$PROD" "$TWIN"
 write dry-runner "$TWIN"
-write applier "$PROD"
+for identity in applier scale restart config; do write "$identity" "$PROD"; done
+write agent "$PROD"

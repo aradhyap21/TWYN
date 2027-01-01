@@ -1,0 +1,53 @@
+name: Deploy TWYN
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency: twyn-production
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the verified revision
+        id: images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          API_URL: ${{ vars.API_URL }}
+        run: |
+          set -euo pipefail
+          [[ "$API_URL" =~ ^https://[a-zA-Z0-9.-]+$ ]]
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build -t "$image-api:$GITHUB_SHA" apps/api
+          docker build -f apps/web/Dockerfile.release --build-arg "API_URL=$API_URL" --build-arg "WS_URL=wss://${API_URL#https://}" -t "$image-web:$GITHUB_SHA" .
+          for app in api web; do
+            tag="$image-$app:$GITHUB_SHA"
+            docker push "$tag"
+            ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | awk -v prefix="$image-$app@" 'index($0,prefix)==1')
+            [[ "$ref" =~ ^ghcr\.io/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$ ]]
+            printf '%s=%s\n' "$app" "$ref" >> "$GITHUB_OUTPUT"
+          done
+      - name: Update preconfigured workloads and verify both rollouts
+        env:
+          CONFIG: ${{ secrets.RELEASE_KUBECONFIG_BASE64 }}
+          CONTEXT: ${{ vars.RELEASE_CONTEXT }}
+          API_IMAGE: ${{ steps.images.outputs.api }}
+          WEB_IMAGE: ${{ steps.images.outputs.web }}
+        run: |
+          set -euo pipefail
+          : "${CONTEXT:?Missing approved context}"
+          umask 077
+          export KUBECONFIG="$RUNNER_TEMP/release.yaml"
+          trap 'rm -f "$KUBECONFIG"' EXIT
+          printf '%s' "$CONFIG" | base64 -d > "$KUBECONFIG"
+          infra/release/rollout.sh "$CONTEXT" "$API_IMAGE" "$WEB_IMAGE"

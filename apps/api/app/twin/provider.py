@@ -10,6 +10,7 @@ change production.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from functools import lru_cache
@@ -29,6 +30,10 @@ ACCOUNTS = {
     "read": ("reader", "reader"),
     "dry_run": ("reader", "dry-runner"),
     "apply": ("applier", "reader"),
+    "rollback_deployment": ("applier", "reader"),
+    "restart_pod": ("restart", "reader"),
+    "patch_config": ("config", "reader"),
+    "scale": ("scale", "reader"),
 }
 
 
@@ -37,15 +42,38 @@ def _env(name: str, default: Optional[str] = None) -> Optional[str]:
     return v if v not in (None, "") else default
 
 
+def data_lag_budget() -> float:
+    """Maximum permissible freshness age in seconds for the paired system."""
+    import math
+
+    budget = float(_env("TWYN_MAX_DATA_LAG_SECONDS", "3600"))
+    if not math.isfinite(budget) or not 0 < budget <= 3600:
+        raise ValueError("TWYN_MAX_DATA_LAG_SECONDS must be greater than 0 and at most 3600")
+    if budget < 3600 and not _env("TWYN_DATA_LAG_QUERY"):
+        raise ValueError("A replica-lag budget requires TWYN_DATA_LAG_QUERY")
+    return budget
+
+
 def backend() -> str:
     return (_env("TWYN_TWIN_BACKEND", "fake") or "fake").lower()
 
 
 @lru_cache
 def _kube():
+    from app.twin.contracts import ResponseContract
     from app.twin.kube import KubeSettings
     from app.twin.prometheus import PrometheusClient
 
+    data_lag_budget()
+    raw_contracts = json.loads(_env("TWYN_RESPONSE_CONTRACTS", "{}"))
+    if not isinstance(raw_contracts, dict):
+        raise ValueError("TWYN_RESPONSE_CONTRACTS must map service names to contracts")
+    contracts = {
+        name: ResponseContract.model_validate(
+            {"equals": value} if isinstance(value, str) else value
+        )
+        for name, value in raw_contracts.items()
+    }
     s = KubeSettings(
         prod_cluster=_env("TWYN_PROD_CLUSTER", "twyn-prod"),
         twin_cluster=_env("TWYN_TWIN_CLUSTER", "twyn-twin"),
@@ -62,19 +90,19 @@ def _kube():
         latency_p99_query=_env("TWYN_LATENCY_P99_QUERY"),
         traffic_query=_env("TWYN_TRAFFIC_QUERY"),
         data_lag_query=_env("TWYN_DATA_LAG_QUERY"),
+        response_contracts=contracts,
     )
     prod_prom = PrometheusClient(s.prod_prometheus_url) if s.prod_prometheus_url else None
     twin_prom = PrometheusClient(s.twin_prometheus_url) if s.twin_prometheus_url else None
     return s, prod_prom, twin_prom
 
 
-def _kubeconfig(account: str) -> Optional[str]:
-    """The account's own kubeconfig, or None to use whatever access the API was started with."""
+def _kubeconfig(account: str) -> str:
+    """Never substitute the operator's credentials for an application identity."""
     var = f"TWYN_{account.upper().replace('-', '_')}_KUBECONFIG"
     path = _env(var)
     if not path:
-        logger.warning("%s is not set, so the %s uses your own cluster access", var, account)
-        return None
+        raise RuntimeError(f"{var} is required for the Kubernetes backend")
     path = os.path.expanduser(path)
     if not os.path.exists(path):
         raise RuntimeError(f"{var}: {path} does not exist; run infra/k8s/rbac/setup.sh")
@@ -109,7 +137,7 @@ def get_production_applier() -> Optional[ProductionApplier]:
         return None
     from app.twin.applier import KubeProductionApplier
 
-    return KubeProductionApplier(_kube()[0], _clients("apply"))
+    return KubeProductionApplier(_kube()[0], _clients("apply"), action_clients=_clients)
 
 
 def get_production_health() -> Optional[ProductionHealth]:

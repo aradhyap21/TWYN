@@ -18,7 +18,7 @@ from app.core import security
 from app.core.events import EventBus, event_bus
 from app.db import seed
 from app.db.store import store
-from app.models.auth import User
+from app.models.auth import User, UserRole
 from app.models.incident import IncidentStatus
 from app.services import simulator as sim
 from app.services import sla_worker
@@ -248,7 +248,7 @@ def test_bad_tokens_are_refused(monkeypatch, change):
 
 def test_a_deleted_or_demoted_user_loses_access_at_once():
     h = auth("admin")
-    store.add_user(store.get_user_by_username("admin").model_copy(update={"role": "viewer"}))
+    store.add_user(store.get_user_by_username("admin").model_copy(update={"role": UserRole.VIEWER}))
     body = {"tfsThreshold": 0.1}
     assert client.put("/api/v1/policies/tfs-threshold", json=body, headers=h).status_code == 403
 

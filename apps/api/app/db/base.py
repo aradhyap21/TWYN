@@ -60,8 +60,10 @@ class BaseStore(ABC):
         page: int = 1,
         page_size: int = 20,
         clusters: Optional[list[str]] = None,
+        since=None,
+        until=None,
     ) -> tuple[list[Incident], int]:
-        items = self.all_incidents()
+        items = [i for i in self.all_incidents() if in_window(i.created_at, since, until)]
         if status:
             items = [i for i in items if i.status.value == status]
         if severity:
@@ -115,8 +117,10 @@ class BaseStore(ABC):
         page: int = 1,
         page_size: int = 20,
         proposal_ids: Optional[set[str]] = None,
+        since=None,
+        until=None,
     ) -> tuple[list[Decision], int]:
-        items = self.all_decisions()
+        items = [d for d in self.all_decisions() if in_window(d.decided_at, since, until)]
         if verdict:
             items = [d for d in items if d.verdict.value == verdict]
         if proposal_ids is not None:
@@ -230,6 +234,14 @@ class BaseStore(ABC):
     def mark_paged(self, decision_id: str, paged_at: str) -> bool:
         """Record that on-call was paged for a decision. True only the first time."""
 
+    @abstractmethod
+    def page_delivered(self, decision_id: str) -> bool:
+        """Whether the webhook acknowledged this delivery."""
+        ...
+
+    def release_page(self, decision_id: str) -> None:
+        raise NotImplementedError
+
     # ── Policy ──
     @abstractmethod
     def get_policy(self) -> Optional[Policy]: ...
@@ -263,3 +275,16 @@ class BaseStore(ABC):
 
     def ping(self) -> bool:
         return True
+
+
+def in_window(value, since, until):
+    from datetime import datetime, timezone
+
+    if not (since or until):
+        return True
+
+    def utc(x):
+        return x if x.tzinfo else x.replace(tzinfo=timezone.utc)
+
+    at = utc(datetime.fromisoformat(value))
+    return (since is None or utc(since) <= at) and (until is None or at <= utc(until))

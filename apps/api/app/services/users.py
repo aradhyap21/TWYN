@@ -139,15 +139,10 @@ def provision_sso_user(
     if user is None:
         existing = store.get_user_by_username(username.lower())
         if existing:
-            # An account with this username exists already: link it rather than duplicate it.
-            user = existing
-            store.link_sso_identity(user.id, subject)
-            try_write_audit(
-                AuditEntityType.USER,
-                user.id,
-                "user.sso_linked",
-                "system",
-                after={"subject": subject},
+            from app.core.oidc import SsoError
+
+            raise SsoError(
+                "This username already exists. Ask an administrator to link the identity."
             )
         else:
             safe = (

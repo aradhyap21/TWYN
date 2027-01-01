@@ -19,7 +19,7 @@ def test_metrics_without_benchmark_results(monkeypatch, tmp_path):
     # The seed has fixes promoted by the gate and by a person: both are measured
     assert mttr["twynGateSamples"] > 0 and mttr["approvalGateSamples"] > 0
     assert mttr["twynGateMinutes"] > 0 and mttr["noGateMinutes"] is None
-    assert mttr["source"] == "live"
+    assert mttr["source"] == "demo"
     attack = _get("attack-catch-rate")
     assert attack["mode"] == "not_measured" and attack["catchRatePercentage"] is None
     assert "ratePercentage" in _get("bad-promotion-rate")
@@ -47,7 +47,7 @@ def test_metrics_read_benchmark_results(monkeypatch, tmp_path):
         "generatedAt": "2027-01-10T12:00:00Z",
     }
     mttr = _get("mttr")
-    assert mttr["noGateMinutes"] == 14.2 and mttr["source"] == "live+benchmark"
+    assert mttr["noGateMinutes"] == 14.2 and mttr["source"] == "demo+benchmark"
 
 
 def test_unreadable_results_are_ignored(monkeypatch, tmp_path):

@@ -9,11 +9,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml .
+COPY app/ ./app/
+COPY agent/ ./agent/
+COPY mcp-servers/ ./mcp-servers/
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -e .
+    pip install --no-cache-dir -e ".[twin]"
 
 COPY alembic.ini .
-COPY app/ ./app/
 
 EXPOSE 8000
 

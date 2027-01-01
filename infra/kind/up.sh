@@ -39,6 +39,11 @@ done
 
 # Only the twin is fenced in.
 kubectl --context "kind-$TWIN" apply -f "$K8S/twin-isolation/network-policies.yaml"
+# An API-server proxy reaches pods on other nodes through the control-plane node address.
+twin_apiserver_ip=$(kubectl --context "kind-$TWIN" get "node/$TWIN-control-plane" \
+  -o 'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}')
+"$K8S/twin-isolation/allow-service-probes.sh" "kind-$TWIN" "$twin_apiserver_ip/32"
+
 
 # Twyn's own accounts, each with only the access its job needs.
 PROD_CONTEXT="kind-$PROD" TWIN_CONTEXT="kind-$TWIN" "$K8S/rbac/setup.sh"

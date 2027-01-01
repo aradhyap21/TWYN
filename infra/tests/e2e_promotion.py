@@ -124,7 +124,7 @@ async def main() -> None:
     )
     store.add_tfs_snapshot(
         TwinFidelitySnapshot(
-            timestamp="2999-01-01T00:00:00+00:00",  # newer than the demo history
+            timestamp=now_iso(),
             trafficSimilarity=f.traffic_similarity,
             configParity=f.config_parity,
             dataFreshnessSeconds=f.data_freshness_seconds,

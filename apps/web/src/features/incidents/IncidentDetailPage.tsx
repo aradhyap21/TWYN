@@ -194,9 +194,9 @@ export function IncidentDetailPage() {
               {can.admin(user) && <Button onClick={() => setDialog("override")}>Admin override</Button>}
             </>
           )}
-          {i.status === "proposal_ready" && p?.twinnable && (
+          {i.status === "proposal_ready" && p && (
             <Button variant="primary" disabled={!actor || act.isPending} onClick={() => act.mutate({ kind: "dryrun" })}>
-              Run dry-run in twin
+              {p.twinnable ? "Run dry-run in twin" : "Send for review"}
             </Button>
           )}
           {applied && !rolledBack && (
@@ -337,7 +337,7 @@ export function IncidentDetailPage() {
         title={`Approve ${i.id}?`}
         body={
           <>
-            This applies <span className="font-mono">{p?.actionType}</span> to <b>prod-eu-1</b> now. Your name and the twin's evidence are written to the audit trail.
+            This applies <span className="font-mono">{p?.actionType}</span> to <b>{i.cluster}</b> now. Your name and the twin's evidence are written to the audit trail.
           </>
         }
         confirmLabel="Approve and promote"
@@ -369,7 +369,7 @@ export function IncidentDetailPage() {
         open={dialog === "rollback"}
         onOpenChange={(v) => !v && setDialog(null)}
         title={`Roll back ${i.id}?`}
-        body="Reverts the change on prod-eu-1 and creates a linked rollback record."
+        body={`Reverts the change on ${i.cluster} and creates a linked rollback record.`}
         confirmLabel="Roll back"
         danger
         busy={act.isPending}

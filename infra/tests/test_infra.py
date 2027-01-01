@@ -330,8 +330,10 @@ def test_up_creates_the_accounts_where_they_belong(run, tmp_path):
     }
     assert applied == {
         ("kind-twyn-prod", "reader.yaml"),
+        ("kind-twyn-prod", "probe.yaml"),
         ("kind-twyn-twin", "reader.yaml"),
         ("kind-twyn-prod", "applier.yaml"),
+        ("kind-twyn-prod", "agent.yaml"),
         ("kind-twyn-twin", "dry-runner.yaml"),
     }
     reach = {}
@@ -344,6 +346,8 @@ def test_up_creates_the_accounts_where_they_belong(run, tmp_path):
         "reader": ["kind-twyn-prod", "kind-twyn-twin"],
         "dry-runner": ["kind-twyn-twin"],
         "applier": ["kind-twyn-prod"],
+        **{k:["kind-twyn-prod"] for k in ("scale","restart","config")},
+        "agent": ["kind-twyn-prod"],
     }
     env = (INFRA / "kind/twin.env").read_text()
     for name in reach:
@@ -363,3 +367,12 @@ def test_permission_check_fails_unless_every_answer_is_the_expected_one(run, ans
     assert p.returncode != 0 and "FAIL" in p.stdout
     # An account that can do everything, nothing, or can't be asked: all are caught.
     assert ("applier on kind-twyn-prod: get secrets" in p.stdout) and "ok" in p.stdout or not answer
+
+
+def test_permission_check_uses_subresources_instead_of_object_names(run):
+    _, calls = run("k8s/rbac/check.sh")
+    probes = [c[c.index("can-i") + 1:] for c in calls if "can-i" in c]
+    assert ["get", "pods", "--subresource=log"] in probes
+    assert ["patch", "deployments.apps", "--subresource=scale"] in probes
+    assert ["create", "pods", "--subresource=exec"] in probes
+    assert all("/" not in probe[1] for probe in probes)

@@ -32,7 +32,19 @@ def run_migrations(url: str) -> None:
     if url.startswith("postgresql://"):
         url = "postgresql+psycopg://" + url[len("postgresql://") :]
     cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
-    command.upgrade(cfg, "head")
+    if not url.startswith("postgresql+"):
+        command.upgrade(cfg, "head")
+        return
+    # Separate session holds the lock while Alembic commits its own migration transaction.
+    import sqlalchemy as sa
+
+    engine = sa.create_engine(url)
+    try:
+        with engine.connect() as guard:
+            guard.exec_driver_sql("SELECT pg_advisory_lock(8901217)")
+            command.upgrade(cfg, "head")
+    finally:
+        engine.dispose()
 
 
 def _same_db(a: str, b: str) -> bool:
@@ -74,7 +86,12 @@ def init_store(url: Optional[str] = None, migrate: Optional[bool] = None) -> Bas
     from app.db.sql import SqlStore
 
     if migrate is None:
-        migrate = os.getenv("TWYN_DB_AUTO_MIGRATE", "true").lower() != "false"
+        migrate = (
+            os.getenv(
+                "TWYN_DB_AUTO_MIGRATE", "false" if os.getenv("TWYN_ENV") == "production" else "true"
+            ).lower()
+            != "false"
+        )
     if migrate:
         run_migrations(url)
     logger.info("Store: SQL (%s)", url.split("@")[-1])

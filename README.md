@@ -121,6 +121,12 @@ event bus. See [docs/ops/control-plane.md](docs/ops/control-plane.md).
 
 3. **Both at once:** `./scripts/dev.sh` (macOS/Linux) or `scripts/dev.ps1` (Windows).
 
+### Agent and benchmarks
+
+[Run Person 1’s LangGraph agent, MCP tools and benchmark comparison](benchmarks/README.md).
+The local demo can use Ollama or deterministic fixtures. The agent only proposes changes.
+The operator and decision gate control dry-runs and promotion.
+
 ### Against a real twin (kind)
 
 `TWYN_TWIN_BACKEND=fake` (the default) simulates the twin. To dry-run fixes against real
@@ -147,12 +153,14 @@ What each suite covers, and the confirmed bugs still open, is in [docs/team/test
 | `approver` | Approver | On-call engineer, can approve/reject escalated decisions |
 | `viewer` | Viewer | Read-only access, security reviewer |
 
-Outside production these demo users are seeded into an empty store with the password
-`demo-password` (change it with `TWYN_DEMO_PASSWORD`). In production (`TWYN_ENV=production`)
-nothing is seeded and the API refuses to start with the development secret key: create the
-first admin with `python -m app.cli create-user --role admin --clusters '*' --generate-password ...`
-and add everyone else on the Users page, or connect an OpenID Connect provider for single
-sign-on. See [docs/ops/control-plane.md](docs/ops/control-plane.md).
+Outside production these demo users are seeded into an empty store. Change the default
+password with `TWYN_DEMO_PASSWORD`. Production requires PostgreSQL, Redis, Kubernetes,
+a recovery watch and a random secret. Run `python -m app.cli migrate` once as a release
+step, then `python -m app.cli initialize-policy /path/to/reviewed-policy.json` on a fresh
+database. Create the first admin with `python -m app.cli create-user --role admin --clusters
+twyn-prod --username operator --generate-password`. Migrations run outside the API
+process by default in production. See [the production runbook](infra/README.md#production-bootstrap)
+and [the control-plane operations guide](docs/ops/control-plane.md).
 
 ---
 

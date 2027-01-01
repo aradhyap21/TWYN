@@ -5,21 +5,23 @@ Main application entry point, lifecycle hooks, middleware assembly, and router r
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core.config import check_production_settings, settings
-from app.core.events import event_bus
+from agent import worker
 from app.api import ws
 from app.api.v1.metrics import router as metrics_router
 from app.api.v1.router import api_router
 from app.api.ws import manager as ws_manager
+from app.core.config import check_production_settings, settings
+from app.core.events import event_bus
 from app.db.seed import seed_if_empty
-from app.db.store import init_store
+from app.db.store import init_store, store
 from app.services import promotion, remediation
 from app.services.promotion_watch import PromotionWatcher
 from app.services.simulator import simulator
@@ -30,6 +32,7 @@ logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("twyn")
 
 
@@ -39,10 +42,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Initializing Twyn Control Plane...")
 
     check_production_settings()
+    mode = worker.mode_for(settings.is_production, settings.RUN_SIMULATOR)
 
     # 1. Storage (Postgres when TWYN_DATABASE_URL is set) and demo data in an empty store
     init_store()
     seed_if_empty()
+    if settings.is_production and not store.get_policy():
+        raise RuntimeError(
+            "Initialize the reviewed policy with python -m app.cli initialize-policy"
+        )
     await remediation.recover_abandoned_dry_runs()
 
     # What an approved fix does: change the production cluster, or only be recorded
@@ -56,8 +64,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await ws_manager.start()
 
     # 3. Background workers
-    if settings.RUN_SIMULATOR:
-        simulator.start()
+    if settings.RUN_TFS or mode == "simulator":
+        simulator.start(demo=mode == "simulator", sample=settings.RUN_TFS)
+    agent_task = None
+    if mode in {"fixture", "ollama"}:
+        agent_task = asyncio.create_task(worker.run(app, mode))
     if settings.RUN_SLA_WORKER:
         sla_worker.start()
     health = get_production_health()
@@ -70,6 +81,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Teardown
     logger.info("Shutting down Twyn Control Plane...")
+    if agent_task:
+        agent_task.cancel()
+        await asyncio.gather(agent_task, return_exceptions=True)
     simulator.stop()
     sla_worker.stop()
     if watcher:
@@ -97,6 +111,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 # Root metadata
 @app.get("/")

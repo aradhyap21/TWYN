@@ -223,6 +223,14 @@ class MemoryStore(BaseStore):
             self._paged.add(decision_id)
             return True
 
+    def page_delivered(self, decision_id: str) -> bool:
+        with self._mutex:
+            return decision_id in self._paged
+
+    def release_page(self, decision_id: str) -> None:
+        with self._mutex:
+            self._paged.discard(decision_id)
+
     # ── Policy ──
     def get_policy(self) -> Optional[Policy]:
         return self._copy(self.policy)

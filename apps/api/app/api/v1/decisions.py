@@ -7,6 +7,7 @@ audits before production changes. If the service refuses, the decision is put ba
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -48,15 +49,29 @@ async def list_decisions(
     verdict: Optional[str] = Query(
         None, description="Filter by verdict: auto_promoted, escalated, rejected"
     ),
+    cluster: Optional[str] = None,
+    since: Optional[datetime] = Query(None, alias="from"),
+    until: Optional[datetime] = Query(None, alias="to"),
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
     current_user: User = Depends(get_current_user),
 ) -> PaginatedDecisions:
+    ids = visible_proposal_ids(current_user)
+    if cluster:
+        matching = {
+            p.id
+            for i in store.all_incidents()
+            if i.cluster == cluster
+            for p in store.list_proposals_for_incident(i.id)
+        }
+        ids = matching if ids is None else ids & matching
     items, total = store.list_decisions(
         verdict=verdict,
+        since=since,
+        until=until,
         page=page,
         page_size=pageSize,
-        proposal_ids=visible_proposal_ids(current_user),
+        proposal_ids=ids,
     )
     return PaginatedDecisions(items=items, total=total, page=page, pageSize=pageSize)
 
@@ -81,6 +96,11 @@ async def _decide(
     decision: Decision, verdict: Verdict, reason: str, action: str, user: User
 ) -> Decision:
     """Record a human decision (audit first) and, if it promotes, promote through the service."""
+    if verdict == Verdict.REJECTED and any(
+        p.status.value == "applied" and not p.rollback_of
+        for p in store.list_promotions(decision.id)
+    ):
+        raise HTTPException(409, "Roll back the applied change before rejecting it")
     before = decision.model_dump(by_alias=True)
     updated = decision.model_copy(
         update={

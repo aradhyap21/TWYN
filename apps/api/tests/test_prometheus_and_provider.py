@@ -50,6 +50,12 @@ def test_scalar_fills_the_query_and_reads_the_value(prometheus):
     assert sent == ['x{app="api",ns="production"}']
 
 
+@pytest.mark.parametrize("series", [(({}, "+Inf"),), (({}, "1"), ({"other": "yes"}, "2"))])
+def test_scalar_rejects_non_finite_or_ambiguous_readings(prometheus, series):
+    prom, _ = prometheus(ok(*series))
+    assert asyncio.run(prom.scalar("lag", {})) is None
+
+
 def test_vector_is_keyed_by_labels_without_the_metric_name(prometheus):
     prom, _ = prometheus(
         ok(({"__name__": "x", "b": "2", "a": "1"}, "3"), ({"a": "2"}, "NaN"), ({"a": "3"}, "0"))
@@ -101,16 +107,23 @@ def test_a_deployment_scaled_to_zero_is_not_healthy():
 def test_the_worst_sample_wins():
     fine, noisy = HealthSnapshot(3, 3, 0), HealthSnapshot(3, 3, 0, error_rate=0.4)
     crash, down = HealthSnapshot(3, 3, 1, crashing_pods=1), HealthSnapshot(3, 1, 0)
-    assert worst([fine, noisy]) is noisy
-    assert worst([noisy, crash, fine]) is crash
-    assert worst([fine, crash, down, noisy]) is down
+    assert worst([fine, noisy]) == noisy
+    mixed = worst([fine, crash, down, noisy])
+    assert mixed.ready_ratio == down.ready_ratio
+    assert mixed.crashing_pods == crash.crashing_pods
+    assert mixed.error_rate == noisy.error_rate
 
 
 # ── Provider ──
 
 
 @pytest.fixture
-def fresh_provider():
+def fresh_provider(monkeypatch, tmp_path):
+    # Provider selection is offline but still requires explicit scoped identities.
+    for account in ("APPLIER", "READER", "DRY_RUNNER"):
+        config = tmp_path / f"{account}.yaml"
+        config.touch()
+        monkeypatch.setenv(f"TWYN_{account}_KUBECONFIG", str(config))
     provider.clear_caches()
     yield
     provider.clear_caches()
@@ -173,6 +186,9 @@ def test_kube_backend_reads_the_shipped_env_file(monkeypatch, fresh_provider, tm
     ],
 )
 def test_production_refuses_development_defaults(monkeypatch, secret, seed, message):
+    monkeypatch.setenv("TWYN_DATABASE_URL", "postgresql://example/test")
+    monkeypatch.setenv("TWYN_REDIS_URL", "redis://example")
+    monkeypatch.setenv("TWYN_TWIN_BACKEND", "kube")
     monkeypatch.setattr(config.settings, "ENV", "production")
     monkeypatch.setattr(config.settings, "SECRET_KEY", secret)
     monkeypatch.setattr(config.settings, "SEED_DEMO", seed)

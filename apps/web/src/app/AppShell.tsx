@@ -8,7 +8,7 @@ import { ChangePasswordDialog } from "@/features/account/ChangePasswordDialog";
 import { NAV_GROUPS, navFor } from "@/app/nav";
 import { OPEN_STATUSES } from "@/components/status";
 import { useLiveFeed } from "@/lib/hooks/useLiveFeed";
-import { useDecisions, useIncidents, useTwinStatus } from "@/lib/queries";
+import { needsDiagnosis, useDecisions, useIncidents, useTwinStatus } from "@/lib/queries";
 import { can, useAuth } from "@/lib/stores/auth";
 import { useEvents } from "@/lib/stores/events";
 import { useTheme } from "@/lib/stores/theme";
@@ -41,7 +41,7 @@ export function AppShell() {
   const { data: escalated } = useDecisions("escalated");
   const { data: twin } = useTwinStatus();
   const openCount = incidents?.items.filter((i) => OPEN_STATUSES.includes(i.status)).length;
-  const pending = escalated?.items.length ?? 0;
+  const pending = (escalated?.items.length ?? 0) + (incidents?.items.filter(needsDiagnosis).length ?? 0);
   const trusted = twin ? twin.tfs >= twin.threshold : undefined;
 
   const viewAs = async (role: UserRole) => {
@@ -71,12 +71,12 @@ export function AppShell() {
         >
           <div className="flex items-center gap-2">
             <Dot tone="ok" />
-            <span className="font-medium">prod-eu-1</span>
+            <span className="font-medium">{twin?.cluster ?? "…"}</span>
             <span className="ml-auto text-fg-3">Production</span>
           </div>
           <div className="mt-1.5 flex items-center gap-2">
             <span className="inline-block size-[7px] shrink-0 rounded-full bg-twin" />
-            <span className="font-medium">twin-eu-1</span>
+            <span className="font-medium">{twin?.twinCluster ?? "…"}</span>
             <span className="ml-auto text-fg-3 group-hover:text-twin">Twin</span>
           </div>
         </Link>
