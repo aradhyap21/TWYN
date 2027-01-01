@@ -42,7 +42,6 @@ def test_a_deactivated_user_stops_receiving_the_live_feed():
         assert got == "closed"
 
 
-@gap("without TWYN_OIDC_ALLOWED_DOMAINS an unverified name is enough to link a local account")
 @pytest.mark.parametrize("sync_roles", ["true", "false"])
 def test_sso_cannot_take_over_a_local_account_by_name(idp, monkeypatch, sync_roles):  # noqa: F811
     """With role sync the real admin is demoted; without it the stranger becomes the admin."""
@@ -52,6 +51,22 @@ def test_sso_cannot_take_over_a_local_account_by_name(idp, monkeypatch, sync_rol
     _sign_in(idp)
     assert store.get_user_by_sso_identity(f"{ISSUER}|a-stranger") != store.get_user("user-admin-1")
     assert store.get_user("user-admin-1").role.value == "admin"
+
+
+def test_sso_says_why_it_will_not_link_and_ignores_case(idp, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TWYN_OIDC_ALLOWED_DOMAINS", "")
+    idp.claims = {"sub": "a-stranger", "preferred_username": "Admin"}
+    assert "already exists" in _sign_in(idp)["sso_error"]
+
+
+def test_sso_still_links_a_verified_email_in_a_trusted_domain(idp):  # noqa: F811
+    from app.models.auth import UserRole
+    from app.services.users import create_user
+
+    local = create_user("kim@acme.com", "Kim", UserRole.VIEWER, [])
+    idp.claims = {"sub": "kim-1", "email": "kim@acme.com", "email_verified": True}
+    assert "sso_code" in _sign_in(idp)
+    assert store.get_user_by_sso_identity(f"{ISSUER}|kim-1").id == local.id
 
 
 # ── Wrong information ──
