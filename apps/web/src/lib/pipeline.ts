@@ -21,6 +21,18 @@ const OUTCOME_LABEL: Record<string, string> = {
 
 export const isHumanDecision = (d: { decidedBy: unknown }) => typeof d.decidedBy === "object" && d.decidedBy !== null;
 
+/** Why the gate handed this to a human. The dry-run comes first: without a twin there is no fidelity to speak of. */
+export function escalationReason(b: Pick<IncidentBundle, "proposal" | "dryRun" | "decision">, tau: number): string {
+  const { proposal: p, dryRun: dr, decision: d } = b;
+  if (p && !p.twinnable) return "Needs a human: action can't be twin-tested";
+  if (dr?.outcome === "twin_unavailable") return "The twin was unavailable, so nothing was tested";
+  const why: string[] = [];
+  if (dr && dr.outcome !== "confirmed_fix") why.push(`Dry-run didn't confirm the fix (${(OUTCOME_LABEL[dr.outcome] ?? dr.outcome).toLowerCase()})`);
+  const t = d?.thresholdAtDecision || tau;
+  if (d && d.tfsAtDecision < t) why.push(`Fidelity ${f2(d.tfsAtDecision)} is below ${f2(t)}`);
+  return why.join(" · ") || d?.reason || "";
+}
+
 /** Derive the five pipeline stages (diagnose → production) for one incident. */
 export function deriveStages(b: IncidentBundle, tau: number): Stage[] {
   const { incident: i, proposal: p, dryRun: dr, decision: d, promotions } = b;
@@ -43,13 +55,15 @@ export function deriveStages(b: IncidentBundle, tau: number): Stage[] {
   let gate: Stage;
   if (!d) gate = wait(p ? `Needs fidelity ≥ ${f2(tau)} and a confirmed fix` : "");
   else if (d.verdict === "escalated")
-    gate = { label: "", state: "hold", detail: p && !p.twinnable ? "Needs a human: action can't be twin-tested" : `Fidelity ${f2(d.tfsAtDecision)} is below ${f2(d.thresholdAtDecision || tau)}` };
+    gate = { label: "", state: "hold", detail: escalationReason(b, tau) };
   else if (d.verdict === "rejected") gate = { label: "", state: "fail", detail: isHumanDecision(d) ? "rejected by a human" : "rejected" };
   else gate = { label: "", state: "done", detail: isHumanDecision(d) ? "approved by a human" : "auto-promoted" };
 
   let prod: Stage;
-  const rolledBack = promotions.some((x) => x.status === "rolled_back") || s === "failed";
-  if (rolledBack) prod = { label: "", state: "fail", detail: "Applied, then rolled back" };
+  const ended = (st: string) => promotions.some((x) => x.status === st && !x.rollbackOf);
+  if (ended("rolled_back")) prod = { label: "", state: "fail", detail: "Applied, then rolled back" };
+  else if (s === "failed")
+    prod = { label: "", state: "fail", detail: ended("applied") ? "Applied, but production didn't recover" : ended("failed") ? "Couldn't be applied" : "Not applied" };
   else if (s === "awaiting_approval") prod = { label: "", state: "hold", detail: "waiting for an approver" };
   else if (s === "rejected") prod = { label: "", state: "fail", detail: "Not applied" };
   else if (s === "promoted" || s === "resolved") prod = { label: "", state: "done", detail: s === "resolved" ? "Applied and recovered" : "Applied" };
