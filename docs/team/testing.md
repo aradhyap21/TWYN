@@ -14,7 +14,7 @@ What is tested, where, and what is known to be broken. Written before the cluste
 | Dashboard in a browser | `cd apps/web && npm run e2e` | Every page for every role, a phone screen, sessions, approvals, rollback, policy, audit |
 | Real clusters | `twin-e2e` job in CI | Isolation, what each Twyn account may do, a real dry-run, a verified fix that repairs production, and a bad fix that is rolled back automatically, on two kind clusters |
 
-Five test files guard the interfaces the next steps build on:
+Six test files guard the interfaces the next steps build on:
 
 - `tests/test_kube_actions.py` covers `apply_action()`, which the twin and production share.
 - `tests/test_production_applier.py` covers what the production applier does, undoes and refuses.
@@ -22,6 +22,7 @@ Five test files guard the interfaces the next steps build on:
   A new Kubernetes call fails here until its account is granted it, and an unused grant fails too.
 - `tests/test_promotion_watch.py` covers what happens after a fix: recovered, or rolled back. It
   runs two-minute watches on a simulated clock.
+- `tests/test_agent_bom.py` covers the signed Agent-BOM, the hash chain and `twyn-verify`.
 - `tests/test_gate_to_production.py` covers what a `ProductionApplier` can rely on: it is called
   once, after the audit entry is written and while the deployment is locked, and a failure
   leaves the right records behind.

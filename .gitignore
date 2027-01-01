@@ -38,3 +38,7 @@ logs/
 test-results/
 playwright-report/
 apps/web/dist-demo
+
+# Agent-BOM signing key and anchor
+attestation.key
+anchor*.jsonl

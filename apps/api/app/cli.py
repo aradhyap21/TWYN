@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import sys
+from pathlib import Path
 
 from app.db.store import init_store, store
 from app.models.auth import UserRole
@@ -28,6 +30,30 @@ def _password(args: argparse.Namespace) -> str | None:
     if first != getpass.getpass("Again: "):
         raise SystemExit("Passwords don't match")
     return first
+
+
+def new_signing_key(folder: str) -> None:
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    key = Ed25519PrivateKey.generate()
+    private = key.private_bytes(
+        ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()
+    )
+    public = key.public_key().public_bytes(
+        ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo
+    )
+    path = out / "attestation.key"
+    try:  # never replace a key: records signed with it could no longer be checked
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise SystemExit(f"{path} already exists")
+    with os.fdopen(fd, "wb") as f:
+        f.write(private)
+    (out / "attestation.pub").write_bytes(public)
+    print(f"TWYN_ATTESTATION_KEY_FILE={path}\nTWYN_ANCHOR_FILE={out / 'anchor.jsonl'}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,7 +79,13 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("list-users", help="List users")
 
+    k = sub.add_parser("new-signing-key", help="Make the key pair that signs Agent-BOMs")
+    k.add_argument("--out", required=True, help="Folder to write attestation.key and .pub to")
+
     args = p.parse_args(argv)
+    if args.cmd == "new-signing-key":
+        new_signing_key(args.out)
+        return 0
     init_store()
     try:
         if args.cmd == "create-user":

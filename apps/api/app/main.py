@@ -20,7 +20,7 @@ from app.api.v1.router import api_router
 from app.api.ws import manager as ws_manager
 from app.db.seed import seed_if_empty
 from app.db.store import init_store
-from app.services import promotion, remediation
+from app.services import attestation, promotion, remediation
 from app.services.promotion_watch import PromotionWatcher
 from app.services.simulator import simulator
 from app.services.sla_worker import sla_worker
@@ -39,6 +39,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Initializing Twyn Control Plane...")
 
     check_production_settings()
+
+    attestation.get_signer()  # a bad key should stop the start, not the first promotion
 
     # 1. Storage (Postgres when TWYN_DATABASE_URL is set) and demo data in an empty store
     init_store()
