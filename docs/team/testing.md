@@ -23,6 +23,9 @@ Six test files guard the interfaces the next steps build on:
 - `tests/test_promotion_watch.py` covers what happens after a fix: recovered, or rolled back. It
   runs two-minute watches on a simulated clock.
 - `tests/test_agent_bom.py` covers the signed Agent-BOM, the hash chain and `twyn-verify`.
+- `tests/trials/test_tamper_trials.py` measures how often `twyn-verify` notices each of 8 kinds of
+  tampering. The recorded run is [`docs/evidence/tamper-trials.json`](../evidence/tamper-trials.json);
+  the test file says how to repeat it.
 - `tests/test_gate_to_production.py` covers what a `ProductionApplier` can rely on: it is called
   once, after the audit entry is written and while the deployment is locked, and a failure
   leaves the right records behind.
