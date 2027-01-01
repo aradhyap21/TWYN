@@ -31,30 +31,12 @@ A new endpoint fails `tests/test_access_matrix.py` until its access rule is adde
 
 ## Known gaps
 
-Each was reproduced, then written down as a test of the behaviour we want and marked as an
-expected failure. When a fix lands its test turns the suite red: remove the marker, and the
-test guards the fix.
+None on record. The nine found in review are fixed; `tests/test_closed_gaps.py` and the pipeline
+tests in `apps/web/tests/logic.test.ts` guard them.
 
-They are in files the control-plane track owns, so the platform track has not changed them.
-
-### Fix before turning on SSO or removing people
-
-| Gap | Where |
-|---|---|
-| SSO links to a local account that has the same name. Unless `TWYN_OIDC_ALLOWED_DOMAINS` is set, a provider account called `admin` gets linked to the local admin, or demotes them | `core/oidc.py`, `services/users.py` |
-| A deactivated user's open live feed keeps receiving incidents until the socket drops | `api/ws.py` |
-
-### Wrong information
-
-| Gap | Where |
-|---|---|
-| `/readyz` answers 200 when the database is down | `api/v1/metrics.py` |
-| "Last resync" is always the current time | `api/v1/twin.py` |
-| Each rollback adds to total promotions, lowering the bad-promotion rate | `api/v1/metrics.py` |
-| Overriding an applied fix to "rejected" leaves it in production | `api/v1/decisions.py` |
-| If the pager webhook is down, the page is never retried | `services/sla_worker.py` |
-| An escalation always blames low fidelity, even when the dry-run failed ("0.92 is below 0.80") | `lib/pipeline.ts`, `IncidentDetailPage.tsx` |
-| An incident that failed before anything was applied says "Applied, then rolled back" | `lib/pipeline.ts` |
+To record a new one, write a test of the behaviour you want and mark it
+`@pytest.mark.xfail(strict=True)` (`it.fails` in Vitest). The fix then turns the suite red until
+the marker is removed.
 
 ## Secrets
 

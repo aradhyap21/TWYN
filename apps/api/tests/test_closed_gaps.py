@@ -1,9 +1,4 @@
-"""Confirmed bugs that are not fixed yet, written as the behaviour we want.
-
-Each one was reproduced. They sit in files the control-plane track owns, so they are recorded
-here instead of being changed in passing. ``strict=True`` turns the suite red as soon as one is
-fixed: delete its ``xfail`` line then, and the test guards the fix from there on.
-"""
+"""Bugs that were found in review and then fixed. Each test failed before its fix."""
 
 from __future__ import annotations
 
@@ -12,11 +7,6 @@ import pytest
 from app.db.store import store
 from tests.test_sso import ISSUER, _sign_in, idp  # noqa: F401  (idp is a fixture)
 from tests.utils import auth, client, get_token
-
-
-def gap(why: str):
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=why)
-
 
 # ── Access that should have ended, or never started ──
 
