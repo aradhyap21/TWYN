@@ -79,6 +79,7 @@ All endpoints require a Bearer token in the `Authorization: Bearer <token>` head
 | `GET` | `/audit-log` | Paginated immutable audit entries |
 | `GET` | `/audit-log/{id}` | Audit record detail with before/after state diffs |
 | `GET` | `/audit-log/export` | Export complete audit log as CSV or JSON |
+| `GET` | `/audit-log/bundle` | The hash-chained audit log and every signed Agent-BOM, for `twyn-verify` |
 
 ---
 

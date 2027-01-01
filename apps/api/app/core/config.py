@@ -37,6 +37,11 @@ class Settings:
     # 0 turns that off. Only used when fixes really change a cluster (TWYN_TWIN_BACKEND=kube).
     PROMOTION_WATCH_SECONDS: float = float(os.getenv("TWYN_PROMOTION_WATCH_SECONDS", "120"))
 
+    # Agent-BOM attestations (app/services/attestation.py). Make both files' folder with
+    # ``python -m app.cli new-signing-key``. Unset: a throwaway key, and anchors only in memory.
+    ATTESTATION_KEY_FILE: str = os.getenv("TWYN_ATTESTATION_KEY_FILE", "")
+    ANCHOR_FILE: str = os.getenv("TWYN_ANCHOR_FILE", "")
+
     @property
     def is_production(self) -> bool:
         return self.ENV == "production"
@@ -53,3 +58,6 @@ def check_production_settings() -> None:
         raise RuntimeError("Set TWYN_SECRET_KEY to a random value of 32+ characters in production")
     if settings.SEED_DEMO:
         raise RuntimeError("TWYN_SEED_DEMO must be off when TWYN_ENV=production")
+    for name in ("ATTESTATION_KEY_FILE", "ANCHOR_FILE"):
+        if not getattr(settings, name):
+            raise RuntimeError(f"Set TWYN_{name} in production: see docs/ops/control-plane.md")

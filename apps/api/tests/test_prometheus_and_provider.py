@@ -173,6 +173,8 @@ def test_kube_backend_reads_the_shipped_env_file(monkeypatch, fresh_provider, tm
     ],
 )
 def test_production_refuses_development_defaults(monkeypatch, secret, seed, message):
+    monkeypatch.setattr(config.settings, "ATTESTATION_KEY_FILE", "/keys/attestation.key")
+    monkeypatch.setattr(config.settings, "ANCHOR_FILE", "/keys/anchor.jsonl")
     monkeypatch.setattr(config.settings, "ENV", "production")
     monkeypatch.setattr(config.settings, "SECRET_KEY", secret)
     monkeypatch.setattr(config.settings, "SEED_DEMO", seed)

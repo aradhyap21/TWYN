@@ -10,7 +10,8 @@ Two backends exist:
 Rules both backends keep:
 
 * The audit log is append-only. There is no update or delete for audit entries, and the
-  Postgres schema refuses ``UPDATE`` and ``DELETE`` on that table with a trigger.
+  Postgres schema refuses ``UPDATE`` and ``DELETE`` on that table with a trigger. Each entry
+  holds the hash of the one before it. Agent-BOM records work the same way.
 * ``acquire_lock`` is atomic: two callers can never both hold the same key.
 * ``mark_paged`` is atomic: it returns True to exactly one caller per decision.
 """
@@ -18,8 +19,10 @@ Rules both backends keep:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import Callable, Optional
 
+from app.core.chain import digest, without
+from app.models.agent_bom import AgentBom
 from app.models.audit import AuditEntry
 from app.models.auth import User
 from app.models.decision import Decision
@@ -33,6 +36,16 @@ from app.models.twin import TwinFidelitySnapshot
 
 class AuditWriteError(RuntimeError):
     """The audit entry could not be written. Callers that need audit-first must stop."""
+
+
+def link_entry(entry: AuditEntry, prev: str) -> None:
+    """Chain ``entry`` to the one with hash ``prev``."""
+    entry.prev_hash = prev
+    try:
+        doc = entry.model_dump(by_alias=True, mode="json")
+        entry.entry_hash = digest(without(doc, "entryHash"))
+    except ValueError as e:  # NaN, or text that is not valid Unicode
+        raise AuditWriteError(f"Audit entry {entry.id} can't be hashed: {e}") from e
 
 
 def _page(items: list, page: int, page_size: int) -> tuple[list, int]:
@@ -161,7 +174,21 @@ class BaseStore(ABC):
 
     @abstractmethod
     def add_audit_entry(self, entry: AuditEntry) -> None:
-        """Append one entry. Raises ``AuditWriteError`` if it was not stored."""
+        """Append one entry and set its hashes. ``AuditWriteError`` if it was not stored."""
+
+    @abstractmethod
+    def audit_chain(self) -> list[AuditEntry]:
+        """Every audit entry in the order it was written, oldest first."""
+
+    # ── Agent-BOM (append-only) ──
+    @abstractmethod
+    def append_agent_bom(self, make: Callable[[str], AgentBom]) -> AgentBom:
+        """Store ``make(hash of the newest record)``. One caller at a time, so no two records
+        follow the same one. ``make`` may run again and must not use the store."""
+
+    @abstractmethod
+    def agent_boms(self) -> list[AgentBom]:
+        """Every record in the order it was written, oldest first."""
 
     # ── Users and credentials ──
     @abstractmethod

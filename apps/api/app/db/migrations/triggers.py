@@ -22,3 +22,22 @@ SQLITE_NO_DELETE = """
 CREATE TRIGGER IF NOT EXISTS audit_entries_no_delete BEFORE DELETE ON audit_entries
 BEGIN SELECT RAISE(ABORT, 'audit_entries is append-only: DELETE is not allowed'); END;
 """
+
+
+def append_only(table: str, dialect: str) -> list[str]:
+    """The same protection for another table."""
+    if dialect == "postgresql":
+        return [
+            f"""
+CREATE OR REPLACE FUNCTION twyn_{table}_append_only() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION '{table} is append-only: % is not allowed', TG_OP
+        USING ERRCODE = 'insufficient_privilege';
+END;
+$$ LANGUAGE plpgsql;
+""",
+            POSTGRES_TRIGGER.replace("audit_entries", table).replace(
+                "twyn_audit_append_only", f"twyn_{table}_append_only"
+            ),
+        ]
+    return [s.replace("audit_entries", table) for s in (SQLITE_NO_UPDATE, SQLITE_NO_DELETE)]
