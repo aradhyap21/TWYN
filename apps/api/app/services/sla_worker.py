@@ -4,8 +4,9 @@ The same loop also frees incidents whose dry-run was cut off by an API restart
 (``remediation.recover_abandoned_dry_runs``).
 
 Every ``TWYN_SLA_CHECK_SECONDS`` it looks for escalated decisions older than the policy's
-``escalationSlaMinutes``. Each one is paged exactly once, even with several API replicas,
-because ``store.mark_paged`` lets only one caller claim it.
+``escalationSlaMinutes``. Each one is paged once, even with several API replicas, because
+``store.mark_paged`` lets only one caller claim it. If the webhook doesn't accept the page, the
+claim is given back and the next check tries again.
 
 ``TWYN_PAGER_WEBHOOK_URL`` takes a Slack incoming-webhook URL, or any URL that accepts a
 JSON POST (the body has Slack's ``text`` plus structured fields). Without it the page is
@@ -95,8 +96,11 @@ async def send_page(body: dict[str, Any], url: str = "") -> bool:
     return False
 
 
+_failing: set[str] = set()  # pages this process has already reported as not getting through
+
+
 async def check_once(now: Optional[datetime] = None) -> list[str]:
-    """Page every newly overdue escalation. Returns the decision ids paged."""
+    """Page every overdue escalation nobody was paged for. Returns the decision ids tried."""
     policy = store.get_policy()
     paged: list[str] = []
     for decision, age in overdue_escalations(now):
@@ -104,6 +108,14 @@ async def check_once(now: Optional[datetime] = None) -> list[str]:
             continue  # already paged, by us or another replica
         body = _page_body(decision, age, policy.escalation_sla_minutes)
         ok = await send_page(body)
+        paged.append(decision.id)
+        if not ok:
+            store.unmark_paged(decision.id)
+            if decision.id in _failing:
+                continue  # said so already; don't fill the audit log while the webhook is down
+            _failing.add(decision.id)
+        else:
+            _failing.discard(decision.id)
         try_write_audit(
             AuditEntityType.DECISION,
             decision.id,
@@ -112,7 +124,6 @@ async def check_once(now: Optional[datetime] = None) -> list[str]:
             after=body,
         )
         await event_bus.publish("escalation.sla_breached", {**body, "paged": ok})
-        paged.append(decision.id)
     return paged
 
 

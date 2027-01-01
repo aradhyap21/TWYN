@@ -257,6 +257,10 @@ class BaseStore(ABC):
     def mark_paged(self, decision_id: str, paged_at: str) -> bool:
         """Record that on-call was paged for a decision. True only the first time."""
 
+    @abstractmethod
+    def unmark_paged(self, decision_id: str) -> None:
+        """The page did not get through: let it be claimed again."""
+
     # ── Policy ──
     @abstractmethod
     def get_policy(self) -> Optional[Policy]: ...
