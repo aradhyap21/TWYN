@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Optional
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -17,6 +18,16 @@ from app.twin.provider import get_fidelity_source
 from app.db.store import store
 
 router = APIRouter(prefix="/twin", tags=["twin"])
+
+
+def _last_resync(cluster: str) -> Optional[str]:
+    """When someone last resynced this cluster's twin, or None if nobody has."""
+    resyncs = (
+        e
+        for e in store.all_audit_entries("dry_run")
+        if e.action == "twin.resynced" and e.entity_id == f"resync-{cluster}"
+    )
+    return next((e.timestamp for e in resyncs), None)
 
 
 @router.get("/status", response_model=TwinStatus)
@@ -51,7 +62,7 @@ async def get_twin_status(
         tfs=tfs_val,
         components=components,
         threshold=threshold,
-        lastResyncAt=datetime.now(timezone.utc).isoformat(),
+        lastResyncAt=_last_resync(cluster),
     )
 
 

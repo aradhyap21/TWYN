@@ -76,11 +76,15 @@ def test_a_degraded_replica_is_not_ready(monkeypatch):
     assert client.get("/readyz").status_code == 503
 
 
-@gap("GET /twin/status returns the current time as lastResyncAt")
 def test_last_resync_time_is_real():
     h = auth("viewer")
     seen = {client.get("/api/v1/twin/status", headers=h).json()["lastResyncAt"] for _ in range(2)}
-    assert len(seen) == 1, "no resync happened between the two calls"
+    assert seen == {None}, "nobody has resynced yet"
+    done = client.post("/api/v1/twin/resync", headers=auth("approver")).json()
+    status = client.get("/api/v1/twin/status", headers=h).json()
+    assert status["lastResyncAt"] == done["timestamp"]
+    other = client.get("/api/v1/twin/status?cluster=prod-us-1", headers=h).json()
+    assert other["lastResyncAt"] is None
 
 
 @gap("the rollback record counts as another promotion")
