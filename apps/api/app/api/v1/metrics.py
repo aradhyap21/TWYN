@@ -128,7 +128,8 @@ async def get_bad_promotion_rate(
     current_user: User = Depends(get_current_user),
 ) -> BadPromotionRate:
     """Promotions that made an incident worse or required immediate rollback."""
-    promos = store.list_promotions()
+    # A rollback is stored as a promotion too; it is not another fix.
+    promos = [p for p in store.list_promotions() if not p.rollback_of]
     total_promos = len(promos)
     rolled_back = sum(1 for p in promos if p.status == PromotionStatus.ROLLED_BACK)
     bad_count = rolled_back

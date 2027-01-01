@@ -87,7 +87,6 @@ def test_last_resync_time_is_real():
     assert other["lastResyncAt"] is None
 
 
-@gap("the rollback record counts as another promotion")
 def test_rolling_back_does_not_dilute_the_bad_promotion_rate():
     h = auth("approver")
     before = client.get("/api/v1/metrics/bad-promotion-rate", headers=h).json()
