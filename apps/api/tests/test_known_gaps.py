@@ -97,7 +97,6 @@ def test_rolling_back_does_not_dilute_the_bad_promotion_rate():
     assert after["totalPromotions"] == before["totalPromotions"]
 
 
-@gap("overriding to rejected leaves the fix applied but marks the incident rejected")
 def test_a_fix_in_production_cannot_be_marked_rejected():
     res = client.post(
         "/api/v1/decisions/dec-001/override",
