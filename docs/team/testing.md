@@ -14,7 +14,7 @@ What is tested, where, and what is known to be broken. Written before the cluste
 | Dashboard in a browser | `cd apps/web && npm run e2e` | Every page for every role, a phone screen, sessions, approvals, rollback, policy, audit |
 | Real clusters | `twin-e2e` job in CI | Isolation, what each Twyn account may do, a real dry-run, a verified fix that repairs production, and a bad fix that is rolled back automatically, on two kind clusters |
 
-Five test files guard the interfaces the next steps build on:
+Six test files guard the interfaces the next steps build on:
 
 - `tests/test_kube_actions.py` covers `apply_action()`, which the twin and production share.
 - `tests/test_production_applier.py` covers what the production applier does, undoes and refuses.
@@ -22,6 +22,10 @@ Five test files guard the interfaces the next steps build on:
   A new Kubernetes call fails here until its account is granted it, and an unused grant fails too.
 - `tests/test_promotion_watch.py` covers what happens after a fix: recovered, or rolled back. It
   runs two-minute watches on a simulated clock.
+- `tests/test_agent_bom.py` covers the signed Agent-BOM, the hash chain and `twyn-verify`.
+- `tests/trials/test_tamper_trials.py` measures how often `twyn-verify` notices each of 8 kinds of
+  tampering. The recorded run is [`docs/evidence/tamper-trials.json`](../evidence/tamper-trials.json);
+  the test file says how to repeat it.
 - `tests/test_gate_to_production.py` covers what a `ProductionApplier` can rely on: it is called
   once, after the audit entry is written and while the deployment is locked, and a failure
   leaves the right records behind.
@@ -30,30 +34,12 @@ A new endpoint fails `tests/test_access_matrix.py` until its access rule is adde
 
 ## Known gaps
 
-Each was reproduced, then written down as a test of the behaviour we want and marked as an
-expected failure. When a fix lands its test turns the suite red: remove the marker, and the
-test guards the fix.
+None on record. The nine found in review are fixed; `tests/test_closed_gaps.py` and the pipeline
+tests in `apps/web/tests/logic.test.ts` guard them.
 
-They are in files the control-plane track owns, so the platform track has not changed them.
-
-### Fix before turning on SSO or removing people
-
-| Gap | Where |
-|---|---|
-| SSO links to a local account that has the same name. Unless `TWYN_OIDC_ALLOWED_DOMAINS` is set, a provider account called `admin` gets linked to the local admin, or demotes them | `core/oidc.py`, `services/users.py` |
-| A deactivated user's open live feed keeps receiving incidents until the socket drops | `api/ws.py` |
-
-### Wrong information
-
-| Gap | Where |
-|---|---|
-| `/readyz` answers 200 when the database is down | `api/v1/metrics.py` |
-| "Last resync" is always the current time | `api/v1/twin.py` |
-| Each rollback adds to total promotions, lowering the bad-promotion rate | `api/v1/metrics.py` |
-| Overriding an applied fix to "rejected" leaves it in production | `api/v1/decisions.py` |
-| If the pager webhook is down, the page is never retried | `services/sla_worker.py` |
-| An escalation always blames low fidelity, even when the dry-run failed ("0.92 is below 0.80") | `lib/pipeline.ts`, `IncidentDetailPage.tsx` |
-| An incident that failed before anything was applied says "Applied, then rolled back" | `lib/pipeline.ts` |
+To record a new one, write a test of the behaviour you want and mark it
+`@pytest.mark.xfail(strict=True)` (`it.fails` in Vitest). The fix then turns the suite red until
+the marker is removed.
 
 ## Secrets
 

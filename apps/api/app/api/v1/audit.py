@@ -14,6 +14,7 @@ from app.api.deps import get_current_user
 from app.models.audit import AuditEntry
 from app.models.auth import User
 from app.db.store import store
+from app.verify import FORMAT
 
 router = APIRouter(prefix="/audit-log", tags=["audit"])
 
@@ -77,6 +78,29 @@ async def export_audit_log(
         content=json.dumps(data, indent=2),
         media_type="application/json",
         headers={"Content-Disposition": "attachment; filename=twyn_audit_export.json"},
+    )
+
+
+@router.get("/bundle")
+async def export_bundle(current_user: User = Depends(get_current_user)) -> Response:
+    """Everything ``twyn-verify`` checks: the whole audit log and every signed Agent-BOM."""
+    # Read again if a promotion landed in between, so the two lists belong together.
+    boms = store.agent_boms()
+    while True:
+        audit = store.audit_chain()
+        again = store.agent_boms()
+        if len(again) == len(boms):
+            break
+        boms = again
+    data = {
+        "format": FORMAT,
+        "auditLog": [e.model_dump(by_alias=True, mode="json") for e in audit],
+        "agentBoms": [b.model_dump(by_alias=True, mode="json") for b in boms],
+    }
+    return Response(
+        content=json.dumps(data, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": "attachment; filename=twyn_bundle.json"},
     )
 
 

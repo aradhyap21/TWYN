@@ -8,14 +8,16 @@ still letting Postgres index what matters.
 from __future__ import annotations
 
 import time
-from typing import Any, Optional, TypeVar
+from typing import Any, Callable, Optional, TypeVar
 
 import sqlalchemy as sa
 from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.db.base import AuditWriteError, BaseStore
+from app.core.chain import GENESIS, digest
+from app.db.base import AuditWriteError, BaseStore, link_entry
+from app.models.agent_bom import AgentBom
 from app.models.audit import AuditEntry
 from app.models.auth import User
 from app.models.decision import Decision
@@ -27,6 +29,7 @@ from app.models.proposal import FixProposal
 from app.models.twin import TwinFidelitySnapshot
 
 M = TypeVar("M", bound=BaseModel)
+APPEND_TRIES = 10
 
 Doc = sa.JSON().with_variant(JSONB(), "postgresql")
 metadata = sa.MetaData()
@@ -89,6 +92,24 @@ audit_entries = sa.Table(
     sa.Column("entity_type", sa.String(32), nullable=False, index=True),
     sa.Column("entity_id", sa.String(128), nullable=False),
     sa.Column("timestamp", sa.String(40), nullable=False, index=True),
+    sa.Column("prev_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("entry_hash", sa.String(64), nullable=False),
+    sa.Column("doc", Doc, nullable=False),
+)
+agent_boms = sa.Table(
+    "agent_boms",
+    metadata,
+    sa.Column(
+        "seq",
+        sa.BigInteger().with_variant(sa.Integer, "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    ),
+    sa.Column("id", sa.String(64), nullable=False, unique=True),
+    sa.Column("decision_id", sa.String(64), nullable=False, index=True),
+    sa.Column("promotion_id", sa.String(64), nullable=False),
+    sa.Column("prev_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("entry_hash", sa.String(64), nullable=False),
     sa.Column("doc", Doc, nullable=False),
 )
 tfs_snapshots = sa.Table(
@@ -332,20 +353,66 @@ class SqlStore(BaseStore):
     def get_audit_entry(self, entry_id: str) -> Optional[AuditEntry]:
         return self._one(AuditEntry, audit_entries, id=entry_id)
 
+    def _append(self, table: sa.Table, row: Callable[[str], dict[str, Any]]) -> None:
+        """Insert ``row(hash of the newest row)``, one writer at a time."""
+        for attempt in range(APPEND_TRIES):
+            try:
+                with self.engine.begin() as c:
+                    if self.engine.dialect.name == "postgresql":
+                        # Held until commit, so the next writer sees this row as the newest.
+                        c.execute(
+                            sa.text("SELECT pg_advisory_xact_lock(hashtext(:t))"), {"t": table.name}
+                        )
+                    newest = sa.select(table.c.entry_hash).order_by(table.c.seq.desc()).limit(1)
+                    c.execute(table.insert().values(**row(c.scalar(newest) or GENESIS)))
+                return
+            except IntegrityError:
+                # SQLite has no such lock: if someone else got in first, follow them instead.
+                if attempt == APPEND_TRIES - 1:
+                    raise
+
     def add_audit_entry(self, entry: AuditEntry) -> None:
+        def row(prev: str) -> dict[str, Any]:
+            link_entry(entry, prev)
+            return {
+                "id": entry.id,
+                "entity_type": entry.entity_type.value,
+                "entity_id": entry.entity_id,
+                "timestamp": entry.timestamp,
+                "prev_hash": entry.prev_hash,
+                "entry_hash": entry.entry_hash,
+                "doc": _doc(entry),
+            }
+
         try:
-            with self.engine.begin() as c:
-                c.execute(
-                    audit_entries.insert().values(
-                        id=entry.id,
-                        entity_type=entry.entity_type.value,
-                        entity_id=entry.entity_id,
-                        timestamp=entry.timestamp,
-                        doc=_doc(entry),
-                    )
-                )
+            self._append(audit_entries, row)
         except SQLAlchemyError as e:
             raise AuditWriteError(f"Could not write audit entry {entry.id}: {e}") from e
+
+    def audit_chain(self) -> list[AuditEntry]:
+        return self._many(AuditEntry, sa.select(audit_entries.c.doc).order_by(audit_entries.c.seq))
+
+    # ── Agent-BOM (append-only) ──
+    def append_agent_bom(self, make: Callable[[str], AgentBom]) -> AgentBom:
+        made: list[AgentBom] = []
+
+        def row(prev: str) -> dict[str, Any]:
+            bom = make(prev)
+            made.append(bom)
+            return {
+                "id": bom.id,
+                "decision_id": bom.decision_id,
+                "promotion_id": bom.promotion_id,
+                "prev_hash": prev,
+                "entry_hash": digest(_doc(bom)),
+                "doc": _doc(bom),
+            }
+
+        self._append(agent_boms, row)
+        return made[-1]
+
+    def agent_boms(self) -> list[AgentBom]:
+        return self._many(AgentBom, sa.select(agent_boms.c.doc).order_by(agent_boms.c.seq))
 
     # ── Users ──
     def get_user(self, user_id: str) -> Optional[User]:
@@ -478,7 +545,7 @@ class SqlStore(BaseStore):
                 is not None
             )
 
-    def release_page(self, decision_id: str) -> None:
+    def unmark_paged(self, decision_id: str) -> None:
         with self.engine.begin() as c:
             c.execute(sla_pages.delete().where(sla_pages.c.decision_id == decision_id))
 
@@ -544,11 +611,14 @@ class SqlStore(BaseStore):
                 c.execute(sa.text(f"TRUNCATE {', '.join(names)} RESTART IDENTITY"))
             else:
                 c.execute(sa.text("DROP TRIGGER IF EXISTS audit_entries_no_delete"))
+                c.execute(sa.text("DROP TRIGGER IF EXISTS agent_boms_no_delete"))
                 for n in names:
                     c.execute(sa.text(f"DELETE FROM {n}"))
-                from app.db.migrations.triggers import SQLITE_NO_DELETE
+                from app.db.migrations.triggers import SQLITE_NO_DELETE, append_only
 
                 c.execute(sa.text(SQLITE_NO_DELETE))
+                for statement in append_only("agent_boms", "sqlite"):
+                    c.execute(sa.text(statement))
 
     def ping(self) -> bool:
         try:

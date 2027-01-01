@@ -133,16 +133,30 @@ def provision_sso_user(
     role: UserRole,
     clusters: list[str],
     update_role: bool,
+    may_link: bool,
 ) -> User:
-    """Find or create the user for a single sign-on identity; refresh role from the provider."""
+    """Find or create the user for a single sign-on identity; refresh role from the provider.
+
+    ``may_link``: the username is an email the provider vouches for, in a domain we trust. Without
+    that, anyone who can pick their name at the provider could take over the account it matches.
+    """
     user = store.get_user_by_sso_identity(subject)
     if user is None:
         existing = store.get_user_by_username(username.lower())
+        if existing and not may_link:
+            raise UserError(
+                409, f"An account called {existing.username} already exists here; ask an admin"
+            )
         if existing:
-            from app.core.oidc import SsoError
-
-            raise SsoError(
-                "This username already exists. Ask an administrator to link the identity."
+            # An account with this username exists already: link it rather than duplicate it.
+            user = existing
+            store.link_sso_identity(user.id, subject)
+            try_write_audit(
+                AuditEntityType.USER,
+                user.id,
+                "user.sso_linked",
+                "system",
+                after={"subject": subject},
             )
         else:
             safe = (

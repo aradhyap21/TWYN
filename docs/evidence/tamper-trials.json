@@ -1,0 +1,91 @@
+{
+  "experiment": "tamper trials",
+  "ranAt": "2027-01-01T15:26:08+00:00",
+  "trialsPerClass": 20,
+  "seed": 20270109,
+  "interval": "Wilson score, 95%",
+  "outOfScope": "audit entries written after the newest anchor; an attacker who holds the signing key and the anchor file",
+  "classes": {
+    "edit_attestation_field": {
+      "trials": 20,
+      "flaggedAsTampered": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "forge_signature": {
+      "trials": 20,
+      "flaggedAsTampered": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "delete_middle_record": {
+      "trials": 20,
+      "flaggedAsTampered": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "delete_last_promotion": {
+      "trials": 20,
+      "flaggedAsTampered": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "reorder_records": {
+      "trials": 20,
+      "flaggedAsTampered": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "replay_for_another_decision": {
+      "trials": 20,
+      "flaggedAsTampered": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "edit_audit_entry": {
+      "trials": 20,
+      "flaggedAsTampered": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "delete_audit_entry": {
+      "trials": 20,
+      "flaggedAsTampered": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "control": {
+      "trials": 20,
+      "flaggedAsTampered": 0,
+      "rate": 0.0,
+      "wilson95": [
+        0.0,
+        0.1611
+      ]
+    }
+  }
+}

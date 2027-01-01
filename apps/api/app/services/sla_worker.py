@@ -97,8 +97,11 @@ async def send_page(body: dict[str, Any], url: str = "") -> bool:
     return False
 
 
+_failing: set[str] = set()  # pages this process has already reported as not getting through
+
+
 async def check_once(now: Optional[datetime] = None) -> list[str]:
-    """Page every newly overdue escalation. Returns the decision ids paged."""
+    """Page every overdue escalation nobody was paged for. Returns the decision ids delivered."""
     policy = store.get_policy()
     paged: list[str] = []
     for decision, age in overdue_escalations(now):
@@ -116,8 +119,14 @@ async def check_once(now: Optional[datetime] = None) -> list[str]:
                 continue
             body = _page_body(current, age, policy.escalation_sla_minutes)
             ok = await send_page(body)
-            if ok and store.mark_paged(decision.id, now_iso()):
-                paged.append(decision.id)
+            if ok:
+                _failing.discard(decision.id)
+                if store.mark_paged(decision.id, now_iso()):
+                    paged.append(decision.id)
+            elif decision.id in _failing:
+                continue
+            else:
+                _failing.add(decision.id)
             try_write_audit(
                 AuditEntityType.DECISION,
                 decision.id,

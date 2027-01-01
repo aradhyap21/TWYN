@@ -6,7 +6,8 @@ admin override, a rollback) goes through ``promote`` or ``rollback``. Both:
 1. check that a valid decision allows the change (``check_gate``),
 2. take the deployment lock, so two fixes never change one deployment at once,
 3. write the audit entry *before* touching production, and refuse if it can't be written,
-4. then hand the change to the ``ProductionApplier``.
+4. (``promote``) sign, store and anchor an Agent-BOM of the decision, and refuse if that fails,
+5. then hand the change to the ``ProductionApplier``.
 
 With ``TWYN_TWIN_BACKEND=kube`` that is ``app.twin.applier.KubeProductionApplier``, installed at
 startup. Otherwise ``RecordOnlyApplier`` records the promotion without changing a cluster.
@@ -30,6 +31,7 @@ from app.models.dry_run import DryRunOutcome
 from app.models.incident import Incident, IncidentStatus
 from app.models.promotion import Promotion, PromotionStatus
 from app.models.proposal import FixProposal
+from app.services.attestation import attest, record_hash
 from app.services.audit import now_iso, try_write_audit, write_audit
 from app.services.decision_gate import make_decision
 from app.twin.provider import backend, data_lag_budget
@@ -190,7 +192,7 @@ async def promote(decision_id: str, actor: Optional[User] = None) -> Promotion:
         )
         # Audit first: no record, no change.
         try:
-            write_audit(
+            started = write_audit(
                 AuditEntityType.PROMOTION,
                 promo.id,
                 "promotion.started",
@@ -200,6 +202,21 @@ async def promote(decision_id: str, actor: Optional[User] = None) -> Promotion:
             )
         except AuditWriteError as e:
             raise PromotionRefused(503, f"Promotion refused: audit log unavailable ({e})")
+
+        # Then the signed record: no attestation, no change.
+        try:
+            bom = attest(promo, decision, proposal, started, key)
+        except Exception as e:
+            logger.exception("Could not attest %s", promo.id)
+            try_write_audit(
+                AuditEntityType.PROMOTION,
+                promo.id,
+                "promotion.refused",
+                actor,
+                after={"decisionId": decision.id, "error": f"attestation failed: {e}"},
+            )
+            raise PromotionRefused(503, f"Promotion refused: could not attest it ({e})")
+        attested = {"agentBom": bom.id, "agentBomHash": record_hash(bom)}
 
         try:
             if backend() == "kube" and isinstance(decision.decided_by, str):
@@ -216,7 +233,7 @@ async def promote(decision_id: str, actor: Optional[User] = None) -> Promotion:
                 promo.id,
                 "promotion.failed",
                 actor,
-                after={**promo.model_dump(by_alias=True), "error": str(e)},
+                after={**promo.model_dump(by_alias=True), **attested, "error": str(e)},
             )
             if incident:
                 incident.status = IncidentStatus.FAILED
@@ -232,7 +249,7 @@ async def promote(decision_id: str, actor: Optional[User] = None) -> Promotion:
             promo.id,
             "promotion.applied",
             actor,
-            after=promo.model_dump(by_alias=True),
+            after={**promo.model_dump(by_alias=True), **attested},
         )
         await event_bus.publish("promotion.applied", promo.model_dump(by_alias=True))
         return promo

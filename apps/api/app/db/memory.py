@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
-from app.db.base import BaseStore
+from app.core.chain import GENESIS, digest
+from app.db.base import AuditWriteError, BaseStore, link_entry
+from app.models.agent_bom import AgentBom
 from app.models.audit import AuditEntry
 from app.models.auth import User
 from app.models.decision import Decision
@@ -33,6 +35,7 @@ class MemoryStore(BaseStore):
         self.promotions: dict[str, Promotion] = {}
         self._audit: list[AuditEntry] = []
         self._audit_ids: set[str] = set()
+        self._boms: list[AgentBom] = []
         self.tfs_history: list[TwinFidelitySnapshot] = []
         self.users: dict[str, User] = {}
         self._password_hashes: dict[str, str] = {}
@@ -131,13 +134,26 @@ class MemoryStore(BaseStore):
         return None
 
     def add_audit_entry(self, entry: AuditEntry) -> None:
-        from app.db.base import AuditWriteError
-
         with self._mutex:
             if entry.id in self._audit_ids:
                 raise AuditWriteError(f"Audit entry {entry.id} already exists")
+            link_entry(entry, self._audit[-1].entry_hash if self._audit else GENESIS)
             self._audit.append(self._copy(entry))
             self._audit_ids.add(entry.id)
+
+    def audit_chain(self) -> list[AuditEntry]:
+        return [self._copy(a) for a in self._audit]
+
+    # ── Agent-BOM ──
+    def append_agent_bom(self, make: Callable[[str], AgentBom]) -> AgentBom:
+        with self._mutex:
+            last = self._boms[-1].model_dump(by_alias=True, mode="json") if self._boms else None
+            bom = make(digest(last) if last else GENESIS)
+            self._boms.append(self._copy(bom))
+            return bom
+
+    def agent_boms(self) -> list[AgentBom]:
+        return [self._copy(b) for b in self._boms]
 
     # ── Users ──
     def get_user(self, user_id: str) -> Optional[User]:
@@ -227,7 +243,7 @@ class MemoryStore(BaseStore):
         with self._mutex:
             return decision_id in self._paged
 
-    def release_page(self, decision_id: str) -> None:
+    def unmark_paged(self, decision_id: str) -> None:
         with self._mutex:
             self._paged.discard(decision_id)
 

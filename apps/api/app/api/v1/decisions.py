@@ -22,6 +22,7 @@ from app.models.audit import AuditEntityType
 from app.models.auth import User, UserRole
 from app.models.decision import DecidedBy, Decision, Verdict
 from app.models.incident import IncidentStatus
+from app.models.promotion import PromotionStatus
 from app.services import promotion as promotion_service
 from app.services.audit import now_iso, try_write_audit, write_audit
 
@@ -196,6 +197,13 @@ async def override_decision(
     if req.verdict == Verdict.ESCALATED:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Override to promoted or rejected")
     decision = visible_decision(current_user, decision_id)
+    if req.verdict == Verdict.REJECTED and any(
+        p.status == PromotionStatus.APPLIED and not p.rollback_of
+        for p in store.list_promotions(decision_id)
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "This fix is in production; roll it back instead"
+        )
     return await _decide(
         decision,
         req.verdict,

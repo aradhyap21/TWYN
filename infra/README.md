@@ -205,8 +205,9 @@ Provision PostgreSQL and Redis with backups, a verified restore procedure and re
 network access. Use TLS for both connections and for browser and identity-provider endpoints.
 Configure `TWYN_ENV=production`, `TWYN_SEED_DEMO=false`, `TWYN_DB_AUTO_MIGRATE=false`,
 `TWYN_DATABASE_URL`, `TWYN_REDIS_URL`, `TWYN_SECRET_KEY`, `TWYN_TWIN_BACKEND=kube`
-and the scoped kubeconfigs. The API requires an initialized policy and a positive
-post-promotion watch duration.
+and the scoped kubeconfigs. Set `TWYN_ATTESTATION_KEY_FILE` and `TWYN_ANCHOR_FILE`
+as described in the [control-plane operations guide](../docs/ops/control-plane.md).
+The API requires an initialized policy and a positive post-promotion watch duration.
 
 Run the candidate's `python -m app.cli migrate` as a separate release step. PostgreSQL
 serializes concurrent migration invocations. Review schema compatibility with the prior

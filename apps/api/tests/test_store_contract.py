@@ -166,7 +166,10 @@ def test_audit_is_ordered_paged_filtered_and_append_only(s):
     assert [a.id for a in s.all_audit_entries()] == ["a4", "a3", "a2", "a1"]
     page, total = s.list_audit_entries("decision", page=2, page_size=2)
     assert [a.id for a in page] == ["a1"] and total == 3
-    assert s.get_audit_entry("a1") == audit(1)
+    chained = {"prev_hash", "entry_hash"}
+    assert s.get_audit_entry("a1").model_dump(exclude=chained) == audit(1).model_dump(
+        exclude=chained
+    )
     with pytest.raises(AuditWriteError):
         s.add_audit_entry(audit(1, "promotion"))
     assert s.get_audit_entry("a1").entity_type.value == "decision"

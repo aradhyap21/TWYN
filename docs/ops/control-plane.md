@@ -10,19 +10,28 @@ event bus, sign-in, the Promotion Service and the PRD edge cases.
 | `TWYN_DATABASE_URL` | In-memory store, nothing persists | Postgres (`postgresql://user:pass@host:5432/db`). Alembic migrations run at startup unless `TWYN_DB_AUTO_MIGRATE=false` |
 | `TWYN_REDIS_URL` | In-process event bus: one API replica only | Redis pub/sub: any number of replicas share the live feed |
 | `TWYN_PAGER_WEBHOOK_URL` | Overdue escalations are logged, audited and sent to the live feed | Also POSTed to this URL (a Slack incoming webhook, or anything that accepts JSON) |
+| `TWYN_ATTESTATION_KEY_FILE` | Agent-BOMs are signed with a key that is lost when the API stops | Signed with this Ed25519 key, so they can be verified later |
+| `TWYN_ANCHOR_FILE` | Anchor points are kept in memory | Appended to this file. Keep it away from the database |
 | `TWYN_AGENT_TOKEN` | The agent must sign in as an approver or admin | The agent sends it as `X-Twyn-Agent-Token` |
 
 `docker-compose up` sets the first two. To run migrations by hand:
 `cd apps/api && TWYN_DATABASE_URL=... alembic upgrade head`.
 
 In production (`TWYN_ENV=production`) the API refuses to start with the development
-secret key or with demo seeding on, and refuses to reset the store.
+secret key, with demo seeding on, or without the two attestation files, and refuses to reset the store.
+
+`python -m app.cli new-signing-key --out <folder>` makes the key pair and prints both attestation
+settings. Every replica needs the same key and the same anchor file. Never commit
+`attestation.key`; give `attestation.pub` to whoever checks the log.
 
 ## Guarantees
 
 **The audit log is append-only.** The store has no update or delete for audit entries,
 and in Postgres a trigger refuses `UPDATE` and `DELETE` on `audit_entries`. For defence in
 depth, run the API as a database role that has only `INSERT` and `SELECT` on that table.
+
+**Tampering with it shows.** Every audit entry holds the SHA-256 hash of the one before it, and
+every promotion leaves a signed Agent-BOM. See [Checking the log](#checking-the-log).
 
 **Nothing reaches production without a valid decision.** Every change goes through
 `app/services/promotion.py`: automatic promotion after a dry-run, human approval, admin
@@ -38,6 +47,8 @@ override and rollback. Before it changes anything it:
    Locks expire after `TWYN_DEPLOYMENT_LOCK_SECONDS` (600) if a replica dies holding one.
 3. Writes the `promotion.started` audit entry. If that write fails, the promotion is
    refused with `503` and production is not touched.
+4. For a promotion, signs an Agent-BOM, stores it and anchors it. If any of that fails, the
+   promotion is refused with `503` and production is not touched.
 4. Hands the change to the `ProductionApplier`. By default `RecordOnlyApplier` records the
    promotion without changing a cluster. With `TWYN_TWIN_BACKEND=kube`, the API installs
    `KubeProductionApplier` at startup, which changes the production cluster (its rules are in
@@ -123,7 +134,9 @@ The ID token is checked against the provider's published keys (RS/ES/PS algorith
 for issuer, audience, expiry, nonce and `at_hash`. The browser then comes back to
 `/login#sso_code=...`, and the dashboard trades that one-time code (valid 60 seconds, usable
 once) for a normal Twyn session token. Accounts are linked by `issuer|sub`; an existing
-account with the same username (the email) is linked on first sign-in. A deactivated
+account with the same username (the email) is linked on first sign-in, but only when
+`TWYN_OIDC_ALLOWED_DOMAINS` is set. Without it that sign-in is refused, because anyone who can
+choose their name at the provider could take the account over. A deactivated
 account cannot sign in through SSO either.
 
 ## Metrics
@@ -170,3 +183,29 @@ twinnable: an action type in `nonTwinnableActionTypes` is never twinnable.
   (`TWYN_DEPLOYMENT_LOCK_SECONDS`): the API checks at startup and on every SLA-worker
   tick, and writes `dry_run.abandoned` to the audit log. Someone then runs it again.
 - Failed sign-ins are throttled per API replica (10 per username in 15 minutes), not across replicas.
+
+## Checking the log
+
+An **Agent-BOM** records one promotion: what proposed the fix, the exact change, the dry-run
+behind it (or none), the fidelity score, and who decided. It is signed with Ed25519 and holds the
+hash of the record before it and of the promotion's audit entry. An **anchor** remembers, outside
+the database, how far both logs had got. Today that is a file; a blockchain can take its place
+behind `attestation.Anchor`.
+
+```bash
+cp anchor.jsonl anchor-copy.jsonl     # before the download, so it can't be ahead of it
+curl -H "Authorization: Bearer $TOKEN" $API/api/v1/audit-log/bundle -o bundle.json
+twyn-verify bundle.json --public-key attestation.pub --anchor anchor-copy.jsonl
+```
+
+It exits with 0 if the bundle is valid, 1 if it was tampered with and 2 if it can't be read. It
+needs no network, database or running API.
+
+What it does not cover:
+
+- **Entries after the newest anchor.** Removing audit entries from the very end, written since the
+  last promotion, leaves nothing to compare with until the next promotion anchors them.
+- **Someone with the signing key and the anchor file.** They could write a new history.
+- **Rollbacks and rejected fixes** are in the audit log but get no Agent-BOM of their own.
+- **Entries from before the upgrade** are chained as they were at that moment.
+- **The agent is still the simulator**, so records say `simulated: true` and name no model.

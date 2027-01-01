@@ -33,5 +33,8 @@ class AuditEntry(BaseModel):
     before: Optional[dict[str, Any]] = None
     after: Optional[dict[str, Any]] = None
     timestamp: str
+    # Set by the store when it appends the entry (app.core.chain).
+    prev_hash: Optional[str] = Field(default=None, alias="prevHash")
+    entry_hash: Optional[str] = Field(default=None, alias="entryHash")
 
     model_config = {"populate_by_name": True}

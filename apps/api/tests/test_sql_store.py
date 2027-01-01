@@ -7,13 +7,18 @@ Runs on a throwaway SQLite file always, and on Postgres too when
 from __future__ import annotations
 
 import os
+import threading
+import uuid
+from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
 
+from app.core.chain import GENESIS, digest, without
 from app.db.base import AuditWriteError
-from app.db.sql import SqlStore
+from app.db.sql import SqlStore, metadata
 from app.db.store import run_migrations
+from app.models.agent_bom import AgentBom
 from app.models.audit import AuditEntityType, AuditEntry
 
 URLS = ["sqlite"]
@@ -70,6 +75,8 @@ def test_locks_are_exclusive_and_expire(sql):
 def test_paging_is_claimed_once(sql):
     assert sql.mark_paged("dec-1", "now")
     assert not sql.mark_paged("dec-1", "now")
+    sql.unmark_paged("dec-1")
+    assert sql.mark_paged("dec-1", "now")
 
 
 def test_revoked_tokens(sql):
@@ -113,3 +120,116 @@ def test_migrations_downgrade_cleanly(tmp_path):
     cfg.set_main_option("sqlalchemy.url", url)
     command.downgrade(cfg, "base")
     assert "incidents" not in sa.inspect(sa.create_engine(url)).get_table_names()
+
+
+# ── The hash chain (migration 0003) ──
+
+
+def _bom(prev: str, n: int = 0) -> AgentBom:
+    return AgentBom(
+        id=f"bom-{n}-{uuid.uuid4().hex[:6]}",
+        decisionId="d",
+        promotionId="p",
+        agent={},
+        model=None,
+        toolPermissions=[],
+        change={"n": 1e16},
+        twinEvidence=None,
+        tfs={"score": 1.0},
+        decision={},
+        auditHead="h",
+        prevRecordHash=prev,
+        issuedAt="now",
+        signature="00",
+    )
+
+
+def _docs(items) -> list[dict]:
+    return [i.model_dump(by_alias=True, mode="json") for i in items]
+
+
+def _assert_chained(sql):
+    prev = GENESIS
+    for e in _docs(sql.audit_chain()):
+        assert e["prevHash"] == prev
+        prev = e["entryHash"]
+        assert digest(without(e, "entryHash")) == prev, "what was hashed is what is stored"
+    prev = GENESIS
+    for b in _docs(sql.agent_boms()):
+        assert b["prevRecordHash"] == prev
+        prev = digest(b)
+
+
+def test_agent_boms_cannot_be_changed_or_deleted(sql):
+    sql.append_agent_bom(_bom)
+    for statement in ("UPDATE agent_boms SET decision_id = 'other'", "DELETE FROM agent_boms"):
+        with pytest.raises(sa.exc.DBAPIError, match="append-only"):
+            with sql.engine.begin() as c:
+                c.execute(sa.text(statement))
+    assert len(sql.agent_boms()) == 1
+
+
+def test_numbers_hash_the_same_after_a_round_trip(sql):
+    e = _entry("a1")
+    e.after = {"big": 1e16, "huge": 1e23, "zero": -0.0, "tiny": 1e-7, "one": 1.0, "é": "ü"}
+    sql.add_audit_entry(e)
+    sql.append_agent_bom(_bom), sql.append_agent_bom(_bom)
+    _assert_chained(sql)
+
+
+def test_replicas_writing_at_once_share_one_chain(sql):
+    replicas = [SqlStore(sql.url) for _ in range(4)]
+    errors = []
+
+    def work(n, s):
+        try:
+            for i in range(8):
+                s.add_audit_entry(_entry(f"a-{n}-{i}"))
+                s.append_agent_bom(lambda prev: _bom(prev, n))
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=work, args=a) for a in enumerate(replicas)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    [s.engine.dispose() for s in replicas]
+    assert errors == []
+    assert len(sql.audit_chain()) == len(sql.agent_boms()) == 32
+    _assert_chained(sql)
+
+
+def _migrate(sql, to: str, step: str) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    from app.db import store as store_module
+
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(store_module.__file__).parent / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", sql.engine.url.render_as_string(hide_password=False))
+    getattr(command, step)(cfg, to)
+
+
+def test_upgrading_chains_the_entries_already_there_and_keeps_them_protected(sql):
+    for n in range(3):
+        sql.add_audit_entry(_entry(f"a{n}"))
+    _migrate(sql, "0002", "downgrade")
+    with sql.engine.begin() as c:
+        rows = c.execute(sa.text("SELECT * FROM audit_entries ORDER BY seq")).mappings().all()
+        assert len(rows) == 3 and "prev_hash" not in rows[0]
+        assert "prevHash" not in str(rows[0]["doc"])
+    _migrate(sql, "head", "upgrade")
+    assert [e.id for e in sql.audit_chain()] == ["a0", "a1", "a2"]
+    _assert_chained(sql)
+    for statement in ("UPDATE audit_entries SET entity_id = 'x'", "DELETE FROM audit_entries"):
+        with pytest.raises(sa.exc.DBAPIError, match="append-only"):
+            with sql.engine.begin() as c:
+                c.execute(sa.text(statement))
+    sql.add_audit_entry(_entry("a3"))
+    _assert_chained(sql)
+
+
+def test_the_tables_match_the_migrations(sql):
+    for t in metadata.sorted_tables:
+        assert {c["name"] for c in sa.inspect(sql.engine).get_columns(t.name)} == set(
+            t.columns.keys()
+        )

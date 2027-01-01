@@ -170,10 +170,11 @@ async def sso_callback(
             person.role,
             person.clusters,
             update_role=s.sync_roles,
+            may_link=bool(s.allowed_domains) and claims.get("email_verified") is True,
         )
         if not store.is_user_active(user.id):
             raise oidc.SsoError("This account is deactivated")
-    except oidc.SsoError as e:
+    except (oidc.SsoError, user_service.UserError) as e:
         return _to_web(s, f"sso_error={quote(str(e))}")
     return _to_web(s, f"sso_code={oidc.one_time_code(user.id)}&returnTo={quote(st['returnTo'])}")
 

@@ -190,12 +190,13 @@ def test_isolation_starts_from_deny_all():
 STUB = """#!/usr/bin/env python3
 import json, os, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+manifest = [sys.stdin.read()] if args[-3:] == ["apply", "-f", "-"] else []
 with open(os.environ["STUB_LOG"], "a") as f:
-    f.write(json.dumps([name, *args]) + "\\n")
+    f.write(json.dumps([name, *args, *manifest]) + "\\n")
 line = " ".join(args)
 if name == "kind" and args[:2] == ["get", "clusters"]:
     print(os.environ.get("STUB_CLUSTERS", ""))
-elif "get nodes" in line:
+elif "get nodes" in line or "get node/twyn-twin-control-plane" in line:
     print("10.0.0.9", end="")
 elif "create token" in line:
     print(os.environ.get("STUB_TOKEN", "a-token"))
@@ -296,13 +297,29 @@ def test_up_creates_missing_clusters_and_fences_only_the_twin(run):
     assert len(created) == 1 and created[0][4].endswith("/twin.yaml")
     fenced = [c[2] for c in calls if "network-policies.yaml" in str(c)]
     assert fenced == ["kind-twyn-twin"]
+    probes = [
+        c
+        for c in calls
+        if c[3:6] == ["apply", "-f", "-"] and "allow-reviewed-service-probes" in c[-1]
+    ]
+    assert len(probes) == 1 and probes[0][2] == "kind-twyn-twin"
+    rule = yaml.safe_load(probes[0][-1])
+    assert rule["spec"]["policyTypes"] == ["Ingress"]
+    assert rule["spec"]["ingress"] == [
+        {
+            "from": [{"ipBlock": {"cidr": "10.0.0.9/32"}}],
+            "ports": [{"protocol": "TCP", "port": 9898}],
+        }
+    ]
     applied = {Path(a) for c in calls if "apply" in c for a in c if a.startswith("/")}
     assert all(a.exists() for a in applied)
     stamped = [c for c in calls if "annotate" in c]
     assert [c[2] for c in stamped] == ["kind-twyn-twin"]
     stamp = next(a for a in stamped[0] if a.startswith("twyn.dev/synced-at="))
     # app/twin/kube.py subtracts this from an aware "now", so it needs its UTC offset.
-    assert re.fullmatch(r"twyn.dev/synced-at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", stamp)
+    assert re.fullmatch(
+        r"twyn.dev/synced-at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", stamp
+    )
 
 
 def test_preloaded_images_are_the_ones_the_manifests_use():

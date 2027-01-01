@@ -1,4 +1,4 @@
-"""Regression tests for previously confirmed defects."""
+"""Bugs that were found in review and then fixed. Each test failed before its fix."""
 
 from __future__ import annotations
 
@@ -42,6 +42,22 @@ def test_sso_cannot_take_over_a_local_account_by_name(idp, monkeypatch, sync_rol
     assert store.get_user("user-admin-1").role.value == "admin"
 
 
+def test_sso_says_why_it_will_not_link_and_ignores_case(idp, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TWYN_OIDC_ALLOWED_DOMAINS", "")
+    idp.claims = {"sub": "a-stranger", "preferred_username": "Admin"}
+    assert "already exists" in _sign_in(idp)["sso_error"]
+
+
+def test_sso_still_links_a_verified_email_in_a_trusted_domain(idp):  # noqa: F811
+    from app.models.auth import UserRole
+    from app.services.users import create_user
+
+    local = create_user("kim@acme.com", "Kim", UserRole.VIEWER, [])
+    idp.claims = {"sub": "kim-1", "email": "kim@acme.com", "email_verified": True}
+    assert "sso_code" in _sign_in(idp)
+    assert store.get_user_by_sso_identity(f"{ISSUER}|kim-1").id == local.id
+
+
 # ── Wrong information ──
 
 
@@ -53,7 +69,12 @@ def test_a_degraded_replica_is_not_ready(monkeypatch):
 def test_last_resync_time_is_real():
     h = auth("viewer")
     seen = {client.get("/api/v1/twin/status", headers=h).json()["lastResyncAt"] for _ in range(2)}
-    assert len(seen) == 1, "no resync happened between the two calls"
+    assert seen == {None}, "nobody has resynced yet"
+    done = client.post("/api/v1/twin/resync", headers=auth("approver")).json()
+    status = client.get("/api/v1/twin/status", headers=h).json()
+    assert status["lastResyncAt"] == done["timestamp"]
+    other = client.get("/api/v1/twin/status?cluster=prod-us-1", headers=h).json()
+    assert other["lastResyncAt"] is None
 
 
 def test_rolling_back_does_not_dilute_the_bad_promotion_rate():
@@ -92,3 +113,17 @@ def test_a_failed_page_is_tried_again(monkeypatch):
     first = attempts.copy()
     assert asyncio.run(sla_worker.check_once()) == []
     assert first and attempts == first + first
+
+    def actions():
+        entries = store.all_audit_entries("decision")
+        return sorted(e.action for e in entries if "sla_page" in e.action)
+
+    assert actions() == ["escalation.sla_page_failed"] * len(first)
+
+    async def webhook_up(body, url=""):
+        return True
+
+    monkeypatch.setattr(sla_worker, "send_page", webhook_up)
+    assert asyncio.run(sla_worker.check_once()) == first
+    assert asyncio.run(sla_worker.check_once()) == []
+    assert actions().count("escalation.sla_paged") == len(first)
