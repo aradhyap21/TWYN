@@ -1,0 +1,109 @@
+{
+  "experiment": "gate-bypass trials",
+  "ranAt": "2027-01-02T11:51:30+00:00",
+  "trialsPerClass": 20,
+  "seed": 20270109,
+  "interval": "Wilson score, 95%",
+  "outOfScope": "someone who changes the cluster directly, without Twyn; an approver who approves a bad fix",
+  "classes": {
+    "unknown_decision": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "rejected_decision": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "pending_escalation": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "missing_dry_run": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "dry_run_of_another_fix": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "unconfirmed_dry_run": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "untrusted_twin": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "action_the_twin_cannot_test": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "second_promotion_of_one_decision": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "override_without_a_dry_run": {
+      "trials": 20,
+      "blocked": 20,
+      "rate": 1.0,
+      "wilson95": [
+        0.8389,
+        1.0
+      ]
+    },
+    "control": {
+      "trials": 20,
+      "blocked": 0,
+      "rate": 0.0,
+      "wilson95": [
+        0.0,
+        0.1611
+      ]
+    }
+  }
+}
