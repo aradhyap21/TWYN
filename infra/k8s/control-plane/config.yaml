@@ -1,0 +1,40 @@
+# Settings every Twyn API replica shares. Secrets are not here: create twyn-api-secrets,
+# twyn-kubeconfigs and twyn-attestation yourself (see README.md in this folder).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: twyn-api-config
+  namespace: twyn-system
+  labels: { app: twyn-api }
+data:
+  TWYN_ENV: production
+  TWYN_SEED_DEMO: "false"
+  TWYN_DB_AUTO_MIGRATE: "false"   # bluegreen.sh runs migrations once, before the switch
+  TWYN_TWIN_BACKEND: kube
+  TWYN_PROD_CLUSTER: twyn-prod
+  TWYN_TWIN_CLUSTER: twyn-twin
+  TWYN_WORKLOAD_NAMESPACE: production
+  TWYN_AGENT_KUBECONFIG: /etc/twyn/kube/agent.yaml
+  TWYN_READER_KUBECONFIG: /etc/twyn/kube/reader.yaml
+  TWYN_DRY_RUNNER_KUBECONFIG: /etc/twyn/kube/dry-runner.yaml
+  TWYN_APPLIER_KUBECONFIG: /etc/twyn/kube/applier.yaml
+  TWYN_SCALE_KUBECONFIG: /etc/twyn/kube/scale.yaml
+  TWYN_RESTART_KUBECONFIG: /etc/twyn/kube/restart.yaml
+  TWYN_CONFIG_KUBECONFIG: /etc/twyn/kube/config.yaml
+  TWYN_ATTESTATION_KEY_FILE: /etc/twyn/attestation/attestation.key
+  TWYN_ANCHOR_FILE: /var/lib/twyn/anchor/anchor.jsonl
+  TWYN_PROMOTION_WATCH_SECONDS: "120"
+  TWYN_LOG_LEVEL: info
+---
+# Every replica appends to the same anchor file, so the volume must be ReadWriteMany
+# (for example Filestore on GKE or EFS on EKS). Keep it away from the database's storage.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: twyn-anchor
+  namespace: twyn-system
+  labels: { app: twyn-api }
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests: { storage: 1Gi }

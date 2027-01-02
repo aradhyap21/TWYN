@@ -144,11 +144,14 @@ def test_every_audit_entry_is_linked_to_the_one_before():
     write_audit(AuditEntityType.USER, "u1", "user.updated", timestamp="2001-01-01T00:00:00+00:00")
     chain = [e.model_dump(by_alias=True, mode="json") for e in store.audit_chain()]
     assert [e["action"] for e in chain[-2:]] == ["user.created", "user.updated"], "written order"
-    prev = GENESIS
+    heads: dict = {}  # one chain per tenant; entries without one are the global chain
     for e in chain:
-        assert e["prevHash"] == prev
-        prev = e["entryHash"]
-        assert prev == digest({k: v for k, v in e.items() if k != "entryHash"})
+        tenant = e.get("tenant", "")
+        assert e["prevHash"] == heads.get(tenant, GENESIS)
+        heads[tenant] = e["entryHash"]
+        assert e["entryHash"] == digest({k: v for k, v in e.items() if k != "entryHash"})
+    assert "tenant" not in chain[-1], "global entries are hashed exactly as before tenants"
+    assert store.audit_heads()[""] == chain[-1]["entryHash"]
 
 
 def test_parallel_writers_never_fork_the_chain():
@@ -159,9 +162,68 @@ def test_parallel_writers_never_fork_the_chain():
     before = len(store.audit_chain())
     threads = [threading.Thread(target=work, args=(n,)) for n in range(5)]
     [t.start() for t in threads], [t.join() for t in threads]
-    chain = store.audit_chain()
-    assert len(chain) == before + 50
+    chain = [e for e in store.audit_chain() if e.tenant is None]
+    assert len(store.audit_chain()) == before + 50
     assert [e.prev_hash for e in chain[1:]] == [e.entry_hash for e in chain[:-1]]
+
+
+def us_incident():
+    """A copy of a seeded incident on the second cluster (the seed has only prod-eu-1)."""
+    inc = store.all_incidents()[0].model_copy(update={"id": f"inc-us-{uuid.uuid4().hex[:6]}"})
+    inc.cluster = "prod-us-1"
+    store.add_incident(inc)
+    return inc
+
+
+def test_each_cluster_has_its_own_chain():
+    """A cluster's entries, direct or through what they point at, chain together."""
+    incident = us_incident()
+    a = write_audit(AuditEntityType.INCIDENT, incident.id, "incident.noted")
+    b = write_audit(AuditEntityType.USER, "u1", "user.noted")
+    c = write_audit(AuditEntityType.DECISION, "dec-new", "x", after={"incidentId": incident.id})
+    d = write_audit(AuditEntityType.POLICY_CHANGE, "p", "y", after={"cluster": "prod-eu-1"})
+    assert (a.tenant, b.tenant, c.tenant, d.tenant) == ("prod-us-1", None, "prod-us-1", "prod-eu-1")
+    assert c.prev_hash == a.entry_hash, "the user entry between them is in another chain"
+    heads = store.audit_heads()
+    assert heads["prod-us-1"] == c.entry_hash and heads[""] == b.entry_hash
+    assert heads["prod-eu-1"] == d.entry_hash
+
+
+def test_parallel_writers_of_different_clusters_keep_every_chain_whole():
+    incidents = {i.cluster: i.id for i in [*store.all_incidents(), us_incident()]}
+    assert len(incidents) == 2
+
+    def work(cluster):
+        for i in range(10):
+            write_audit(AuditEntityType.INCIDENT, incidents[cluster], f"step.{i}")
+
+    threads = [threading.Thread(target=work, args=(c,)) for c in incidents for _ in range(3)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    for cluster in incidents:
+        chain = [e for e in store.audit_chain() if e.tenant == cluster]
+        assert len(chain) >= 30
+        assert chain[0].prev_hash == GENESIS
+        assert [e.prev_hash for e in chain[1:]] == [e.entry_hash for e in chain[:-1]]
+
+
+def test_moving_an_entry_to_another_tenant_shows(keys, applier):
+    promote()
+    b = bundle()
+    moved = next(e for e in b["auditLog"] if e.get("tenant"))
+    moved["tenant"] = "prod-us-1" if moved["tenant"] != "prod-us-1" else "prod-eu-1"
+    assert any("does not match its hash" in p for p in problems(b, keys))
+
+
+def test_cutting_the_end_of_a_tenants_chain_shows(keys, applier):
+    """An anchor remembers every tenant's head, not only the promotion's own entry."""
+    incident = us_incident()
+    noted = write_audit(AuditEntityType.INCIDENT, incident.id, "incident.noted")
+    promote()  # on prod-eu-1: its anchor also records prod-us-1's head, ``noted``
+    (point,) = verify.load_anchors(keys / "anchor.jsonl")
+    assert point["auditHeads"]["prod-us-1"] == noted.entry_hash
+    b = bundle()
+    b["auditLog"] = [e for e in b["auditLog"] if e["id"] != noted.id]  # the end of that chain
+    assert any("end of prod-us-1's chain is gone" in p for p in problems(b, keys))
 
 
 def test_an_entry_that_cannot_be_hashed_is_refused_not_stored():
