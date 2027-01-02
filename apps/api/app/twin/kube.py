@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -56,6 +57,8 @@ class KubeSettings:
     twin_prometheus_url: Optional[str] = None
     error_rate_query: Optional[str] = None  # may use $deployment and $namespace
     latency_p99_query: Optional[str] = None
+    # CPU cores used by the deployment's busiest pod. Divided by the pod's CPU limit.
+    cpu_query: Optional[str] = None
     traffic_query: Optional[str] = None  # must return one series per service
     data_lag_query: Optional[str] = None
     response_contracts: dict[str, ResponseContract] | None = None
@@ -172,6 +175,28 @@ def deployment_health(
     return snap, dep
 
 
+def cpu_cores(quantity: Any) -> Optional[float]:
+    """A Kubernetes CPU quantity ("200m", "1", "0.5") in cores, or None if it isn't one."""
+    text = str(quantity).strip() if quantity is not None else ""
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(m?)", text)
+    if not m:
+        return None
+    value = float(m.group(1)) / (1000 if m.group(2) else 1)
+    return value if value > 0 else None
+
+
+def cpu_limit(dep: Any) -> Optional[float]:
+    """Total CPU limit of one pod, or None if any container may use CPU without a limit."""
+    total = 0.0
+    for c in dep.spec.template.spec.containers or []:
+        limits = getattr(getattr(c, "resources", None), "limits", None) or {}
+        cores = cpu_cores(limits.get("cpu"))
+        if cores is None:
+            return None
+        total += cores
+    return total or None
+
+
 async def measure(
     clients: KubeClients,
     s: KubeSettings,
@@ -189,6 +214,11 @@ async def measure(
         err = await prom.scalar(s.error_rate_query, fmt)
         lat = await prom.scalar(s.latency_p99_query, fmt)
         h = dataclasses.replace(h, error_rate=err, latency_p99_ms=lat)
+        limit = cpu_limit(dep) if s.cpu_query else None
+        if limit:
+            used = await prom.scalar(s.cpu_query, fmt)
+            if used is not None and used >= 0:
+                h = dataclasses.replace(h, cpu_saturation=round(used / limit, 4))
     if s.response_contracts is not None:
         contract = s.response_contracts.get(name)
         ok, elapsed = False, None

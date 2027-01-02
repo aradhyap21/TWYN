@@ -14,11 +14,15 @@ infra/
 │   ├── traffic/              # Synthetic traffic (users in prod, replay in the twin)
 │   ├── rbac/                 # Twyn's seven accounts, setup.sh to create them, check.sh to prove them
 │   └── twin-isolation/       # NetworkPolicies fencing in the twin + check.sh to prove it
-├── chaos/inject.sh           # crashloop | oom | cpu | heal
+├── chaos/inject.sh           # crashloop | oom | cpu | latency | heal
+├── gke/                      # up.sh, port-forward.sh and twin.env for the GKE pair
+├── terraform/gke/            # Production and twin as two GKE clusters; README has cost and access
 └── tests/
     ├── test_infra.py         # Manifests, isolation rules and scripts; needs no cluster
+    ├── test_chaos_and_cloud.py  # Chaos modes, the CI chaos step and the cloud setup; no cluster
     ├── e2e_dry_run.py        # Real dry-run against both clusters (runs in CI)
-    └── e2e_promotion.py      # Fixes reach production, are watched, and a bad one is rolled back (runs in CI)
+    ├── e2e_promotion.py      # Fixes reach production, are watched, and a bad one is rolled back (runs in CI)
+    └── e2e_chaos.py          # Out of memory and CPU saturation, fixed through the twin (runs in CI)
 ```
 
 ## Run it locally
@@ -36,6 +40,7 @@ cd apps/api && pip install -e ".[twin]"
 set -a && source ../../infra/kind/twin.env && set +a
 python ../../infra/tests/e2e_dry_run.py        # or: uvicorn app.main:app --port 8000
 python ../../infra/tests/e2e_promotion.py      # after it: repairs production, then undoes it
+python ../../infra/tests/e2e_chaos.py          # breaks order-gateway (OOM, then CPU) and fixes it
 ```
 
 **With `TWYN_TWIN_BACKEND=kube`, approved fixes change the production cluster.** With `fake`
@@ -110,7 +115,10 @@ off), by the same definition of healthy as a dry-run:
 | healthy | healthy | `inconclusive` |
 | healthy | unhealthy | `made_worse` |
 
-Healthy means all replicas ready, no crashes or restarts, and errors at or below 2%.
+Healthy means all replicas ready, no crashes or restarts, errors at or below 2%, and, when
+`TWYN_CPU_QUERY` is set and every container has a CPU limit, the busiest pod below 90% of its
+CPU limit. A CPU-saturated service is throttled but keeps passing its probes, so without this
+the twin would call it healthy and could never confirm its fix.
 Kubernetes requires a completed rollout, the configured HTTP 200 JSON message and
 a probe time of at most 1,000 ms. When configured, p99 latency must also meet that
 limit. A failed sample during observation blocks automatic promotion.
@@ -183,12 +191,13 @@ controls and separate execution services where process isolation is required.
 
 ## Cloud preparation
 
-The [GKE module](terraform/gke/main.tf) defines two regional clusters on separate VPCs
-with private nodes. Run `terraform init -backend=false` and `terraform validate` there
-for a local check. Before planning, configure state storage, enable GKE and compute APIs,
-provide project, region, administrative CIDR and node identity, and review regional cost.
-Supply private registry access, network policy, observability, secrets and the application
-Deployments separately. Validate actual isolation before connecting a source.
+The [GKE module](terraform/gke/main.tf) defines production and the twin as two GKE clusters
+on separate VPCs with private nodes, Cloud NAT for image pulls and Dataplane V2 for
+NetworkPolicy. By default they are zonal with two e2-standard-2 nodes each, about $0.30 to
+$0.40 an hour. [`infra/gke/up.sh`](gke/up.sh) deploys the same workloads, monitoring,
+isolation and accounts as the kind setup, and the same e2e scripts run against it. The
+[module's README](terraform/gke/README.md) has the access needed, the cost breakdown and the
+bring-up and teardown steps. Validate actual isolation with `check.sh` before connecting a source.
 
 The manual [release workflow](../.github/workflows/release.yml) requires main, successful
 CI and the production GitHub environment. Configure required reviewers, `API_URL`

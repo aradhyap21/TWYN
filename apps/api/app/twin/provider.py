@@ -88,6 +88,7 @@ def _kube():
         twin_prometheus_url=_env("TWYN_TWIN_PROMETHEUS_URL"),
         error_rate_query=_env("TWYN_ERROR_RATE_QUERY"),
         latency_p99_query=_env("TWYN_LATENCY_P99_QUERY"),
+        cpu_query=_env("TWYN_CPU_QUERY"),
         traffic_query=_env("TWYN_TRAFFIC_QUERY"),
         data_lag_query=_env("TWYN_DATA_LAG_QUERY"),
         response_contracts=contracts,
