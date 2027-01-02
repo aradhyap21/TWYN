@@ -1,0 +1,25 @@
+# Only a deployment and diagnostic evidence in the managed workload namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: twyn-agent, namespace: twyn-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: twyn-agent, namespace: production}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: twyn-agent, namespace: production}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: twyn-agent}
+subjects:
+  - {kind: ServiceAccount, name: twyn-agent, namespace: twyn-system}

@@ -17,6 +17,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from app.models.cluster import ClusterEvent, ClusterInfo, DeploymentInfo, NodeInfo, PodInfo
 from app.models.dry_run import DryRunResult
 from app.models.proposal import FixProposal
@@ -34,6 +36,27 @@ class FidelityInputs:
     notes: dict[str, str] = field(default_factory=dict)
 
 
+class ResponseContract(BaseModel):
+    """A read-only, relative endpoint on the service selected by the proposal."""
+
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(
+        default="", max_length=200, pattern=r"^(?:[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*)?$"
+    )
+    field: str = Field(
+        default="message", min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.-]+$"
+    )
+    equals: str | int | bool
+    max_latency_ms: float = Field(default=1000, gt=0, le=1500, allow_inf_nan=False)
+
+    def matches(self, payload: object) -> bool:
+        for key in self.field.split("."):
+            if not isinstance(payload, dict) or key not in payload:
+                return False
+            payload = payload[key]
+        return type(payload) is type(self.equals) and payload == self.equals
+
+
 @dataclass(frozen=True)
 class HealthSnapshot:
     """Health of one deployment at one moment, in the twin or in production."""
@@ -49,6 +72,10 @@ class HealthSnapshot:
     # Pods stuck crashing or failing to start (CrashLoopBackOff, OOMKilled, ImagePullBackOff...).
     # Counted directly because back-off can leave a broken pod without a new restart for minutes.
     crashing_pods: int = 0
+    response_ok: bool | None = None
+    probe_ms: float | None = None
+    signals_complete: bool = True
+    max_latency_ms: float = 1000.0
 
     @property
     def ready_ratio(self) -> float:

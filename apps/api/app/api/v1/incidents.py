@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
-import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -17,13 +18,14 @@ from app.api.deps import (
     visible_incident,
 )
 from app.api.v1.proposals import AgentCaller, agent_or_operator
-from app.models.audit import AuditEntry, AuditEntityType
+from app.core.events import event_bus
+from app.db.store import store
+from app.models.audit import AuditEntityType, AuditEntry
 from app.models.auth import User, UserRole
 from app.models.decision import DecidedBy, Verdict
 from app.models.incident import Incident, IncidentStatus, Severity, TriggerSource
-from app.core.events import event_bus
-from app.db.store import store
 from app.services.audit import try_write_audit
+from app.twin.provider import backend
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
@@ -40,6 +42,7 @@ class CreateIncidentRequest(BaseModel):
     cluster: str
     severity: Severity = Severity.P2
     triggerSource: TriggerSource = TriggerSource.ALERT
+    alertId: str | None = Field(None, min_length=1, max_length=256)
     rawTelemetryRefs: list[str] = Field(default_factory=list)
 
 
@@ -49,6 +52,8 @@ async def list_incidents(
     severity: Optional[str] = Query(None, description="Filter by severity (P1-P4)"),
     service: Optional[str] = Query(None, description="Filter by service name"),
     cluster: Optional[str] = Query(None, description="Filter by cluster"),
+    since: Optional[datetime] = Query(None, alias="from"),
+    until: Optional[datetime] = Query(None, alias="to"),
     page: int = Query(1, ge=1),
     pageSize: int = Query(20, ge=1, le=100),
     current_user: User = Depends(get_current_user),
@@ -59,6 +64,8 @@ async def list_incidents(
         severity=severity,
         service=service,
         cluster=cluster,
+        since=since,
+        until=until,
         page=page,
         page_size=pageSize,
         clusters=permitted_clusters(current_user),
@@ -92,7 +99,23 @@ async def create_incident(
     """
     if caller.user and not can_see_cluster(caller.user, req.cluster):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "You can't open incidents on that cluster")
-    incident_id = f"inc-{uuid.uuid4().hex[:6]}"
+    if backend() == "kube" and req.cluster != os.getenv("TWYN_PROD_CLUSTER", "twyn-prod"):
+        raise HTTPException(422, "This cluster is not managed by the current twin")
+    if not req.alertId:
+        return await _record(req, caller, f"inc-{uuid.uuid4().hex[:12]}")
+    key = f"{req.cluster}/{req.service}/{req.alertId}"
+    iid = "inc-" + uuid.uuid5(uuid.NAMESPACE_URL, key).hex
+    owner = uuid.uuid4().hex
+    if not store.acquire_lock("intake:" + iid, owner, 30):
+        raise HTTPException(409, "Alert delivery in progress")
+    try:
+        return store.get_incident(iid) or await _record(req, caller, iid)
+    finally:
+        store.release_lock("intake:" + iid, owner)
+
+
+async def _record(req, caller, incident_id):
+
     now_iso = datetime.now(timezone.utc).isoformat()
 
     incident = Incident(
@@ -182,8 +205,12 @@ async def cancel_incident(
 
     await event_bus.publish(
         "incident.updated",
-        {"incidentId": incident.id, "status": incident.status.value, "cancelledBy": current_user.id,
-         "cluster": incident.cluster},
+        {
+            "incidentId": incident.id,
+            "status": incident.status.value,
+            "cancelledBy": current_user.id,
+            "cluster": incident.cluster,
+        },
     )
 
     return incident

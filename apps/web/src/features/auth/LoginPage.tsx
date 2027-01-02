@@ -112,6 +112,10 @@ export function LoginPage() {
   const [health, setHealth] = useState<{ ok: boolean; ms?: number } | null>(null);
   const userField = useRef<HTMLInputElement>(null);
   const [sso, setSso] = useState<SsoConfig | null>(null);
+  const ssoAttempt = useRef<{
+    returnTo?: string;
+    completion: ReturnType<typeof adoptToken>;
+  } | null>(null);
   const [ssoBusy, setSsoBusy] = useState(false);
 
   useEffect(() => {
@@ -120,18 +124,29 @@ export function LoginPage() {
       .ssoConfig()
       .then((c) => !cancelled && setSso(c))
       .catch(() => !cancelled && setSso({ enabled: false, providerName: "" }));
-    const r = readSsoResult();
-    pendingSso = null;
-    if (r?.error) setError(r.error);
-    else if (r?.code) {
+    if (!ssoAttempt.current) {
+      const result = readSsoResult();
+      pendingSso = null;
+      if (result?.code) {
+        ssoAttempt.current = {
+          returnTo: result.returnTo,
+          completion: api.auth.ssoExchange(result.code)
+            .then(({ accessToken }) => adoptToken(accessToken)),
+        };
+      } else if (result?.error) {
+        setError(result.error);
+      }
+    }
+    const attempt = ssoAttempt.current;
+    if (attempt) {
       setBusy(true);
       setSsoBusy(true);
-      api.auth
-        .ssoExchange(r.code)
-        .then(({ accessToken }) => adoptToken(accessToken))
+      attempt.completion
         .then((user) => {
           if (cancelled) return;
-          navigate(safePath(r.returnTo), { replace: true });
+          setBusy(false);
+          setSsoBusy(false);
+          navigate(safePath(attempt.returnTo), { replace: true });
           toast(`Welcome, ${user.displayName.split(" ")[0]}`, "ok");
         })
         .catch((e) => {
@@ -164,7 +179,7 @@ export function LoginPage() {
     };
   }, []);
 
-  if (status === "signed-in" && !busy) return <Navigate to="/" replace />;
+  if (status === "signed-in" && !busy && !ssoAttempt.current) return <Navigate to="/" replace />;
 
   const pick = (r: UserRole) => {
     setRole(r);

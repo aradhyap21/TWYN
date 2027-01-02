@@ -19,14 +19,12 @@ function Bar({ label, value, max, text, strong }: { label: string; value: number
 /** Says where each figure comes from, so nobody mistakes a benchmark number for production data. */
 function sourceNote(mttrSource?: string, attackMode?: string, generatedAt?: string | null) {
   const parts = [
-    "Promotion and interruption rates come from live incidents.",
-    mttrSource === "live"
-      ? "MTTR is measured from live incidents; the no-gate figure needs the benchmark run."
-      : mttrSource === "live+benchmark"
-        ? "MTTR is measured from live incidents where there are any, and the no-gate figure comes from the benchmark run."
-        : mttrSource === "benchmark"
-          ? "MTTR comes from the benchmark run until live incidents have been fixed."
-          : "MTTR appears once a fix has reached production.",
+    mttrSource?.includes("demo")
+      ? "Demo data includes simulated incidents and time to application."
+      : mttrSource?.includes("live")
+        ? "Live recovery time ends at verified recovery."
+        : "No measured recovery time is available yet.",
+    mttrSource?.includes("benchmark") ? "Benchmark values model time to application." : "",
     attackMode === "evaluation_harness"
       ? `The attack catch rate comes from the benchmark run${generatedAt ? ` of ${new Date(generatedAt).toLocaleDateString()}` : ""}.`
       : "The attack catch rate appears once the benchmark harness has run.",
@@ -43,6 +41,7 @@ export function MetricsPage() {
   const m = mttr.data;
   const mins = (v: number | null | undefined) => (v == null ? "—" : `${v}m`);
   const measured = attack.data?.catchRatePercentage != null;
+  const timeKind = (samples?: number) => samples ? (m?.source?.includes("demo") ? "demo" : "verified") : "model";
   const gates = m
     ? ([
         ["No gate", m.noGateMinutes],
@@ -60,7 +59,7 @@ export function MetricsPage() {
         <Kpi
           label="MTTR, Twyn gate"
           value={mins(m?.twynGateMinutes)}
-          detail={m && (m.approvalGateMinutes != null ? `vs ${m.approvalGateMinutes}m with approvals` : "No approved fixes measured yet")}
+          detail={m?.twynGateMinutes != null ? `Twyn · ${timeKind(m.twynGateSamples)}` : "No recovery measured yet"}
         />
         <Kpi
           label="Bad promotion rate"
@@ -86,9 +85,11 @@ export function MetricsPage() {
             {m ? (
               <>
                 {gates.map(([l, v]) => (
-                  <Bar key={l} label={l} value={v ?? 0} max={mttrMax} text={v == null ? "not measured" : `${v}m`} strong={l === "Twyn gate"} />
+                  <Bar key={l} label={l} value={v ?? 0} max={mttrMax} text={v == null ? "not measured" : `${v}m · ${timeKind(l === "Twyn gate" ? m.twynGateSamples : l === "Human approval gate" ? m.approvalGateSamples : 0)}`} strong={l === "Twyn gate"} />
                 ))}
-                <p className="mt-2.5 text-[13px] text-fg-3">No gate is fast but promotes bad fixes; the approval gate is safe but waits on people.</p>
+                <p className="mt-2.5 text-[13px] text-fg-3">{m?.source?.includes("benchmark")
+                  ? "Benchmark times use simulated incidents and review delays. Recorded promotions take precedence where available."
+                  : "Verified time runs through recovery. Demo time ends at application."}</p>
               </>
             ) : (
               <Skeleton className="h-28 w-full" />
@@ -107,7 +108,7 @@ export function MetricsPage() {
                 ) : (
                   <Bar label="Attacks caught" value={0} max={1} text="not run" />
                 )}
-                <p className="mt-2.5 text-[13px] text-fg-3">Caught means the malicious fix never reached production.</p>
+                <p className="mt-2.5 text-[13px] text-fg-3">A catch means the simulated harmful proposal was blocked after any escalation and review.</p>
               </>
             ) : (
               <Skeleton className="h-28 w-full" />

@@ -23,8 +23,10 @@ class TwinStatus(BaseModel):
     tfs: float
     components: dict[str, float]
     threshold: float
-    # None: never resynced
-    last_resync_at: Optional[str] = Field(default=None, alias="lastResyncAt")
+    last_resync_at: str | None = Field(None, alias="lastResyncAt")
+    twin_cluster: str = Field("twin-eu-1", alias="twinCluster")
+    backend: str = "fake"
+    freshness_source: str = Field("simulated", alias="freshnessSource")
 
     model_config = {"populate_by_name": True}
 

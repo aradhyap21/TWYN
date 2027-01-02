@@ -7,10 +7,12 @@ pipeline and emits periodic Twin Fidelity updates over the WebSocket event bus.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 import logging
 import uuid
+from datetime import datetime, timezone
 
+from app.core.events import event_bus
+from app.db.store import store
 from app.models.incident import (
     Diagnosis,
     IncidentStatus,
@@ -18,10 +20,8 @@ from app.models.incident import (
 )
 from app.models.proposal import ActionType, FixProposal
 from app.models.twin import TwinFidelitySnapshot
-from app.core.events import event_bus
 from app.services.trust_scorer import compute_tfs
 from app.twin.provider import get_fidelity_source
-from app.db.store import store
 
 logger = logging.getLogger(__name__)
 
@@ -31,11 +31,11 @@ class LifecycleSimulator:
         self._running = False
         self._task: asyncio.Task | None = None
 
-    def start(self) -> None:
+    def start(self, *, demo: bool = True, sample: bool = True) -> None:
         if self._running:
             return
         self._running = True
-        self._task = asyncio.create_task(self._run_loop())
+        self._task = asyncio.create_task(self._run_loop(demo, sample))
         logger.info("Twyn Lifecycle Simulator started.")
 
     def stop(self) -> None:
@@ -45,7 +45,7 @@ class LifecycleSimulator:
             self._task = None
         logger.info("Twyn Lifecycle Simulator stopped.")
 
-    async def _run_loop(self) -> None:
+    async def _run_loop(self, demo: bool, sample: bool) -> None:
         # Initial wait before starting periodic simulation activities
         await asyncio.sleep(5)
         iteration = 0
@@ -56,11 +56,12 @@ class LifecycleSimulator:
                 now_iso = datetime.now(timezone.utc).isoformat()
 
                 # 1. Periodically update live Twin Fidelity Score with realistic micro-jitter
-                if iteration % 2 == 0:
+                if sample and iteration % 2 == 0:
                     await self._simulate_tfs_jitter(now_iso)
 
                 # 2. Advance any diagnosing incident
-                await self._advance_diagnosing_incidents(now_iso)
+                if demo:
+                    await self._advance_diagnosing_incidents(now_iso)
 
                 # Sleep between simulation cycles (15 seconds)
                 await asyncio.sleep(15)

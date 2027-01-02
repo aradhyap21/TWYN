@@ -102,23 +102,28 @@ def test_a_failed_page_is_tried_again(monkeypatch):
 
     from app.services import sla_worker
 
+    attempts = []
+
     async def webhook_down(body, url=""):
+        attempts.append(body["decisionId"])
         return False
 
     monkeypatch.setattr(sla_worker, "send_page", webhook_down)
-    first = asyncio.run(sla_worker.check_once())
-    assert first and asyncio.run(sla_worker.check_once()) == first
+    assert asyncio.run(sla_worker.check_once()) == []
+    first = attempts.copy()
+    assert asyncio.run(sla_worker.check_once()) == []
+    assert first and attempts == first + first
 
     def actions():
         entries = store.all_audit_entries("decision")
         return sorted(e.action for e in entries if "sla_page" in e.action)
 
-    assert actions() == ["escalation.sla_page_failed"] * len(first), "reported once, not each try"
+    assert actions() == ["escalation.sla_page_failed"] * len(first)
 
     async def webhook_up(body, url=""):
         return True
 
     monkeypatch.setattr(sla_worker, "send_page", webhook_up)
-    assert asyncio.run(sla_worker.check_once()) == first, "and it gets through once it can"
+    assert asyncio.run(sla_worker.check_once()) == first
     assert asyncio.run(sla_worker.check_once()) == []
     assert actions().count("escalation.sla_paged") == len(first)

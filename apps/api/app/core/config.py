@@ -16,7 +16,7 @@ class Settings:
     ENV: str = os.getenv("TWYN_ENV", "development")
     SECRET_KEY: str = os.getenv("TWYN_SECRET_KEY", _DEV_SECRET)
     CORS_ORIGINS: list[str] = os.getenv("TWYN_CORS_ORIGINS", "http://localhost:5173").split(",")
-    LOG_LEVEL: str = os.getenv("TWYN_LOG_LEVEL", "debug")
+    LOG_LEVEL: str = os.getenv("TWYN_LOG_LEVEL", "info")
     TOKEN_EXPIRE_MINUTES: int = int(os.getenv("TWYN_TOKEN_EXPIRE_MINUTES", "60"))
 
     # Demo data: seeded into an empty store at startup, never when TWYN_ENV=production.
@@ -25,6 +25,7 @@ class Settings:
 
     # Background workers. Tests turn them off; set to false to run the API without them.
     RUN_SIMULATOR: bool = _bool("TWYN_RUN_SIMULATOR", True)
+    RUN_TFS: bool = _bool("TWYN_RUN_TFS", True)
     RUN_SLA_WORKER: bool = _bool("TWYN_RUN_SLA_WORKER", True)
     SLA_CHECK_SECONDS: float = float(os.getenv("TWYN_SLA_CHECK_SECONDS", "30"))
     # Slack incoming-webhook URL, or any URL that accepts a JSON POST.
@@ -58,6 +59,15 @@ def check_production_settings() -> None:
         raise RuntimeError("Set TWYN_SECRET_KEY to a random value of 32+ characters in production")
     if settings.SEED_DEMO:
         raise RuntimeError("TWYN_SEED_DEMO must be off when TWYN_ENV=production")
+    database = os.getenv("TWYN_DATABASE_URL") or os.getenv("DATABASE_URL", "")
+    if not database.startswith(("postgresql://", "postgresql+psycopg://")):
+        raise RuntimeError("Production requires PostgreSQL in TWYN_DATABASE_URL")
+    if not (os.getenv("TWYN_REDIS_URL") or os.getenv("REDIS_URL")):
+        raise RuntimeError("Production requires TWYN_REDIS_URL")
+    if os.getenv("TWYN_TWIN_BACKEND", "").lower() != "kube":
+        raise RuntimeError("Production requires TWYN_TWIN_BACKEND=kube")
+    if settings.PROMOTION_WATCH_SECONDS <= 0:
+        raise RuntimeError("Production requires a post-promotion recovery watch")
     for name in ("ATTESTATION_KEY_FILE", "ANCHOR_FILE"):
         if not getattr(settings, name):
             raise RuntimeError(f"Set TWYN_{name} in production: see docs/ops/control-plane.md")

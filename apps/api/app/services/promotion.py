@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import datetime, timezone
 from typing import Optional, Protocol
 
 from app.core.config import settings
@@ -33,6 +34,7 @@ from app.models.proposal import FixProposal
 from app.services.attestation import attest, record_hash
 from app.services.audit import now_iso, try_write_audit, write_audit
 from app.services.decision_gate import make_decision
+from app.twin.provider import backend, data_lag_budget
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +126,31 @@ def check_gate(decision: Decision, proposal: FixProposal) -> None:
             raise PromotionRefused(409, f"Dry-run outcome is {dry_run.outcome.value}")
         if not policy:
             raise PromotionRefused(503, "No policy loaded")
+        if backend() == "kube":
+            evidence = decision.evidence
+            sample = evidence.get("sample") or {}
+            try:
+                age = (
+                    datetime.now(timezone.utc) - datetime.fromisoformat(sample["timestamp"])
+                ).total_seconds()
+                lag = float(sample["dataFreshnessSeconds"])
+            except (KeyError, TypeError, ValueError):
+                raise PromotionRefused(409, "No dated fidelity evidence") from None
+            last = store.get_latest_tfs()
+            if (
+                not 0 <= age <= 30
+                or not 0 <= lag < data_lag_budget()
+                or not last
+                or last.tfs < policy.tfs_threshold
+                or not 0 <= last.data_freshness_seconds < data_lag_budget()
+                or evidence.get("policy") != policy.model_dump(by_alias=True)
+                or evidence.get("target") != proposal.action_payload
+                or sample.get("tfs") != decision.tfs_at_decision
+                or not dry_run.checks.get("sourceState")
+                or not dry_run.checks.get("settled")
+                or (dry_run.checks.get("after") or {}).get("response_ok") is not True
+            ):
+                raise PromotionRefused(409, "Stale or incomplete verification. Repeat the dry-run.")
         recheck = make_decision(
             decision.id, proposal, dry_run, policy, decision.tfs_at_decision, decision.decided_at
         )
@@ -192,7 +219,12 @@ async def promote(decision_id: str, actor: Optional[User] = None) -> Promotion:
         attested = {"agentBom": bom.id, "agentBomHash": record_hash(bom)}
 
         try:
-            await get_applier().apply(proposal, incident)
+            if backend() == "kube" and isinstance(decision.decided_by, str):
+                await get_applier().apply_verified(
+                    proposal, incident, decision.evidence["dryRun"]["checks"]["sourceState"]
+                )
+            else:
+                await get_applier().apply(proposal, incident)
         except Exception as e:
             promo.status = PromotionStatus.FAILED
             store.add_promotion(promo)

@@ -386,6 +386,9 @@ def test_a_configured_key_that_is_missing_is_an_error(keys):
 def test_production_needs_a_key_and_an_anchor(monkeypatch):
     from app.core import config
 
+    monkeypatch.setenv("TWYN_DATABASE_URL", "postgresql://example/test")
+    monkeypatch.setenv("TWYN_REDIS_URL", "redis://example")
+    monkeypatch.setenv("TWYN_TWIN_BACKEND", "kube")
     monkeypatch.setattr(config.settings, "ENV", "production")
     monkeypatch.setattr(config.settings, "SECRET_KEY", "x" * 40)
     monkeypatch.setattr(config.settings, "SEED_DEMO", False)

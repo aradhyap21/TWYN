@@ -27,6 +27,7 @@ class Decision(BaseModel):
     verdict: Verdict
     tfs_at_decision: float = Field(alias="tfsAtDecision")
     threshold_at_decision: float = Field(alias="thresholdAtDecision")
+    evidence: dict = Field(default_factory=dict)
     reason: str
     decided_at: str = Field(alias="decidedAt")
     decided_by: Union[str, DecidedBy] = Field(alias="decidedBy")  # "system" or {userId}

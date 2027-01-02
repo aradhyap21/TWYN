@@ -9,6 +9,7 @@ import { PageHeader, QueryError } from "@/components/PageHeader";
 import { Sla } from "@/components/Sla";
 import { ConfirmDialog } from "@/features/incidents/ActionDialogs";
 import { api } from "@/lib/api";
+import { needsDiagnosis, useIncidents } from "@/lib/queries";
 import { useEscalations, type Escalation } from "@/lib/escalations";
 import { OUTCOME_LABEL } from "@/lib/pipeline";
 import { can, useAuth } from "@/lib/stores/auth";
@@ -43,6 +44,9 @@ export function ApprovalsPage() {
   const { user } = useAuth();
   const qc = useQueryClient();
   const [dialog, setDialog] = useState<{ kind: "approve" | "reject" | "override"; e: Escalation } | null>(null);
+  const incidents = useIncidents();
+  const manual = incidents.data?.items.filter(needsDiagnosis) ?? [];
+  const total = items.length + manual.length;
   const actor = can.act(user);
 
   const act = useMutation({
@@ -67,8 +71,8 @@ export function ApprovalsPage() {
     <>
       <PageHeader
         title="Approval queue"
-        description="Fixes the gate would not apply on its own. Each one carries the twin's evidence."
-        actions={<Chip tone={items.length ? "warn" : "ok"}>{items.length} pending</Chip>}
+        description="Review escalated fixes and incidents that need manual diagnosis."
+        actions={<Chip tone={total ? "warn" : "ok"}>{total} pending</Chip>}
       />
       {error && <QueryError error={error} />}
       {!actor && (
@@ -76,9 +80,17 @@ export function ApprovalsPage() {
           <PanelBody>You're signed in as a viewer. Switch "View as" to approver or admin to act on this queue.</PanelBody>
         </Panel>
       )}
-      {isLoading ? (
+      {manual.map((i) => (
+        <Panel key={i.id} className="mb-3.5 p-4">
+          <Chip tone="warn">Manual diagnosis required</Chip>
+          <p className="my-2">{i.cluster} / {i.service} · {i.diagnosis?.rootCause}</p>
+          <Button asChild><Link to={`/incidents/${i.id}`}>Inspect {i.id}</Link></Button>
+        </Panel>
+      ))}
+      {incidents.error && <QueryError error={incidents.error} />}
+      {isLoading || incidents.isLoading ? (
         <Skeleton className="h-44 w-full" />
-      ) : items.length === 0 ? (
+      ) : total === 0 && !error && !incidents.error ? (
         <Panel>
           <Empty>Queue clear. Nothing needs a human right now.</Empty>
         </Panel>
@@ -122,7 +134,7 @@ export function ApprovalsPage() {
           }
           body={
             dialog.kind === "approve"
-              ? "This applies the fix to prod-eu-1 now. Your name and the twin's evidence are written to the audit trail."
+              ? `This applies the fix to ${dialog?.e.incident.cluster} now. Your name and the available evidence are written to the audit trail.`
               : dialog.kind === "reject"
                 ? "Nothing will be applied. Say what you saw in the evidence."
                 : <span className="text-warn">This bypasses the verification gate and is logged with elevated severity.</span>

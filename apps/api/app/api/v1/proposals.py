@@ -110,7 +110,11 @@ async def add_reasoning_step(
     caller: AgentCaller = Depends(agent_or_operator),
 ) -> ReasoningStep:
     """The agent reports one reasoning step; the dashboard shows it live."""
-    incident = store.get_incident(incident_id)
+    incident = (
+        visible_incident(caller.user, incident_id)
+        if caller.user
+        else store.get_incident(incident_id)
+    )
     if not incident:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Incident {incident_id} not found")
     if incident.status != IncidentStatus.DIAGNOSING:
@@ -119,6 +123,8 @@ async def add_reasoning_step(
     step = ReasoningStep(
         step=len(diagnosis.reasoning_trace) + 1, timestamp=now_iso(), **step_in.model_dump()
     )
+    if step.action == "Manual diagnosis required":
+        diagnosis.root_cause = step.observation
     diagnosis.reasoning_trace.append(step)
     incident.diagnosis = diagnosis
     store.update_incident(incident)
@@ -144,7 +150,11 @@ async def submit_proposal(
     caller: AgentCaller = Depends(agent_or_operator),
 ) -> FixProposal:
     """The agent finishes its diagnosis and proposes a fix."""
-    incident = store.get_incident(incident_id)
+    incident = (
+        visible_incident(caller.user, incident_id)
+        if caller.user
+        else store.get_incident(incident_id)
+    )
     if not incident:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Incident {incident_id} not found")
     if incident.status != IncidentStatus.DIAGNOSING:
@@ -152,6 +162,15 @@ async def submit_proposal(
 
     policy = store.get_policy()
     blocked = set(policy.non_twinnable_action_types) if policy else set()
+    if remediation.backend() == "kube":
+        from twyn_tools.contracts import reviewed
+
+        if body.action_payload.get("deployment") != incident.service or body.action_payload.get(
+            "namespace", "production"
+        ) != os.getenv("TWYN_WORKLOAD_NAMESPACE", "production"):
+            raise HTTPException(422, "Proposal must match the incident workload")
+        if not reviewed(incident.service):
+            blocked.add(body.action_type.value)
     now = now_iso()
     proposal = FixProposal(
         id=f"prop-{uuid.uuid4().hex[:8]}",

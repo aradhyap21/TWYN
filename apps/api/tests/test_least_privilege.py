@@ -146,8 +146,8 @@ FIXES = {
 async def everything(w: World) -> None:
     runner = KubeDryRunner(w.s, w.clients("dry_run"))
     source = KubeFidelitySource(w.s, w.clients("dry_run"), None, None)
-    applier = KubeProductionApplier(w.s, w.clients("apply"))
     for proposal in FIXES.values():
+        applier = KubeProductionApplier(w.s, w.clients(proposal.action_type.value))
         result = await runner.run_dry_run(proposal, 0.9)
         assert result.outcome != DryRunOutcome.TWIN_UNAVAILABLE, "the dry-runner was refused"
         await applier.apply(proposal, incident())
@@ -172,7 +172,10 @@ def test_every_account_can_do_its_job_and_nothing_it_does_not_use():
     asyncio.run(everything(w))
     # The dry-runner shares the reader's read-only role in the twin, so compare what it adds.
     extra = {
-        "applier in prod": w.granted["prod"]["applier"] - w.used["prod", "applier"],
+        **{
+            a: w.granted["prod"][a] - w.used["prod", a]
+            for a in ("applier", "config", "scale", "restart")
+        },
         "dry-runner in twin": w.granted["twin"]["dry-runner"]
         - w.granted["twin"]["reader"]
         - w.used["twin", "dry-runner"],
@@ -213,7 +216,7 @@ def test_no_account_can_read_secrets_delete_or_leave_its_namespace(cluster):
 
 
 def test_accounts_exist_only_where_they_belong():
-    assert set(grants("prod")) == {"reader", "applier"}
+    assert set(grants("prod")) == {"reader", "applier", "scale", "restart", "config"}
     assert set(grants("twin")) == {"reader", "dry-runner"}
 
 
@@ -251,11 +254,10 @@ def test_a_missing_kubeconfig_stops_the_api_instead_of_falling_back(kube_env):
         provider.get_production_applier()
 
 
-def test_without_them_your_own_kubeconfig_is_used_and_it_says_so(kube_env, monkeypatch, caplog):
+def test_absent_identity_cannot_inherit_operator_access(kube_env, monkeypatch):
     monkeypatch.delenv("TWYN_APPLIER_KUBECONFIG")
-    applier = provider.get_production_applier()
-    assert applier.k.kubeconfigs["twyn-prod"] is None
-    assert "TWYN_APPLIER_KUBECONFIG" in caplog.text
+    with pytest.raises(RuntimeError, match="TWYN_APPLIER_KUBECONFIG"):
+        provider.get_production_applier()
 
 
 def test_the_client_loads_the_file_it_was_given(monkeypatch):

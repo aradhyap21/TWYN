@@ -457,13 +457,15 @@ class SqlStore(BaseStore):
 
     def end_user_sessions(self, user_id: str, before: float) -> None:
         with self.engine.begin() as c:
-            c.execute(users.update().where(users.c.id == user_id)
-                      .values(sessions_valid_after=before))
+            c.execute(
+                users.update().where(users.c.id == user_id).values(sessions_valid_after=before)
+            )
 
     def sessions_valid_after(self, user_id: str) -> float:
         with self.engine.connect() as c:
-            row = c.execute(sa.select(users.c.sessions_valid_after)
-                            .where(users.c.id == user_id)).first()
+            row = c.execute(
+                sa.select(users.c.sessions_valid_after).where(users.c.id == user_id)
+            ).first()
         return float(row[0]) if row else 0.0
 
     # ── Sessions ──
@@ -533,6 +535,15 @@ class SqlStore(BaseStore):
             return True
         except IntegrityError:
             return False
+
+    def page_delivered(self, decision_id: str) -> bool:
+        with self.engine.connect() as c:
+            return (
+                c.execute(
+                    sa.select(sla_pages.c.decision_id).where(sla_pages.c.decision_id == decision_id)
+                ).scalar_one_or_none()
+                is not None
+            )
 
     def unmark_paged(self, decision_id: str) -> None:
         with self.engine.begin() as c:

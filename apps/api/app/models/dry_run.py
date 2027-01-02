@@ -24,6 +24,7 @@ class DryRunResult(BaseModel):
     completed_at: Optional[str] = Field(default=None, alias="completedAt")
     outcome: DryRunOutcome
     health_delta: dict[str, float] = Field(default_factory=dict, alias="healthDelta")
+    checks: dict = Field(default_factory=dict)
     tfs_at_decision: float = Field(alias="tfsAtDecision")
 
     model_config = {"populate_by_name": True}

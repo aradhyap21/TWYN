@@ -9,16 +9,17 @@ import { IncidentTable } from "@/components/IncidentTable";
 import { PageHeader, QueryError } from "@/components/PageHeader";
 import { STATUS } from "@/components/status";
 import { api } from "@/lib/api";
-import { useIncidents } from "@/lib/queries";
+import { useIncidents, useTwinStatus } from "@/lib/queries";
 import { can, useAuth } from "@/lib/stores/auth";
 import type { IncidentStatus, Severity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const FILTERS: ("all" | IncidentStatus)[] = ["all", "diagnosing", "dry_running", "awaiting_approval", "promoted", "resolved", "rejected", "failed"];
+const FILTERS: ("all" | IncidentStatus)[] = ["all", "diagnosing", "proposal_ready", "dry_running", "awaiting_approval", "promoted", "resolved", "rejected", "failed"];
 const SAMPLE_SERVICES = ["checkout-svc", "cart-service", "profile-api", "media-transcoder"];
 
 export function IncidentsPage() {
   const { data, isLoading, error } = useIncidents();
+  const { data: twin } = useTwinStatus();
   const { user } = useAuth();
   const qc = useQueryClient();
   const [status, setStatus] = useState<"all" | IncidentStatus>("all");
@@ -40,7 +41,7 @@ export function IncidentsPage() {
       const n = items.length;
       return api.incidents.create({
         service: SAMPLE_SERVICES[n % SAMPLE_SERVICES.length],
-        cluster: "prod-eu-1",
+        cluster: twin!.cluster,
         severity: (["P1", "P2", "P3"] as const)[n % 3],
         triggerSource: "manual",
       });
@@ -56,9 +57,9 @@ export function IncidentsPage() {
     <>
       <PageHeader
         title="Incidents"
-        description="Everything Twyn has seen on prod-eu-1, newest first."
+        description="Incidents in your assigned clusters, newest first."
         actions={
-          can.act(user) && (
+          can.act(user) && twin && twin.backend !== "kube" && (
             <Button onClick={() => simulate.mutate()} disabled={simulate.isPending}>
               <AlertTriangle />
               Simulate alert

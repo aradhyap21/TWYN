@@ -20,13 +20,15 @@ from app.db.store import store
 from app.models.audit import AuditEntityType
 from app.models.auth import User
 from app.models.decision import Decision, Verdict
-from app.models.dry_run import DryRunResult
+from app.models.dry_run import DryRunOutcome, DryRunResult
 from app.models.incident import Incident, IncidentStatus
 from app.models.proposal import FixProposal
+from app.models.twin import TwinFidelitySnapshot
 from app.services import promotion as promotion_service
-from app.services.audit import now_iso, try_write_audit
+from app.services.audit import now_iso, try_write_audit, write_audit
 from app.services.decision_gate import make_decision
-from app.twin.provider import get_dry_runner
+from app.services.trust_scorer import compute_tfs
+from app.twin.provider import backend, data_lag_budget, get_dry_runner, get_fidelity_source
 
 logger = logging.getLogger(__name__)
 
@@ -55,19 +57,79 @@ async def _set_status(incident: Optional[Incident], status: IncidentStatus) -> N
     )
 
 
+async def decision_sample():
+    """Only measurements taken after verification can authorize a real write."""
+    if backend() != "kube":
+        return store.get_latest_tfs(), store.get_policy()
+    try:
+        f = await asyncio.wait_for(get_fidelity_source().sample(), timeout=15)
+        policy = store.get_policy()
+        if (
+            not policy
+            or f.source != "kube"
+            or not 0 <= f.data_freshness_seconds < data_lag_budget()
+            or min(f.traffic_similarity, f.config_parity, f.twin_stability) <= 0
+        ):
+            return None, policy
+        snap = TwinFidelitySnapshot(
+            timestamp=now_iso(),
+            trafficSimilarity=f.traffic_similarity,
+            configParity=f.config_parity,
+            dataFreshnessSeconds=f.data_freshness_seconds,
+            twinStability=f.twin_stability,
+            tfs=compute_tfs(
+                f.traffic_similarity,
+                f.config_parity,
+                f.data_freshness_seconds,
+                f.twin_stability,
+                policy.weights,
+            ),
+        )
+        store.add_tfs_snapshot(snap)
+        return snap, policy
+    except Exception:
+        logger.exception("Fidelity measurement failed")
+        return None, store.get_policy()
+
+
 async def dry_run_and_decide(
     proposal: FixProposal, incident: Optional[Incident], actor: Optional[User], lock_key: str
 ) -> tuple[DryRunResult, Optional[Decision]]:
     """Run one dry-run and the gate. The caller holds ``lock_key``; this releases it."""
     owner = promotion_service.fix_owner(proposal)
     try:
-        latest = store.get_latest_tfs()
-        # Never measured means not trusted: the gate escalates instead of promoting.
-        current_tfs = latest.tfs if latest else 0.0
-
-        dry_run = await get_dry_runner().run_dry_run(proposal, current_tfs)
+        policy = store.get_policy()
+        if not policy:
+            raise RuntimeError("Cannot evaluate without policy")
+        if (
+            not proposal.twinnable
+            or proposal.action_type.value in policy.non_twinnable_action_types
+        ):
+            now = now_iso()
+            dry_run = DryRunResult(
+                id=f"dr-{uuid.uuid4().hex[:12]}",
+                proposalId=proposal.id,
+                startedAt=now,
+                completedAt=now,
+                outcome=DryRunOutcome.INCONCLUSIVE,
+                tfsAtDecision=0,
+                checks={"skipped": "non-twinnable"},
+            )
+        else:
+            dry_run = await get_dry_runner().run_dry_run(proposal, 0.0)
+        if _cancelled(incident):
+            store.add_dry_run(dry_run)
+            return dry_run, None
+        sample, policy = await decision_sample()
+        if not policy:
+            raise RuntimeError("Policy unavailable at verdict")
+        current_tfs = sample.tfs if sample else 0.0
+        if backend() == "kube" and not sample and dry_run.outcome == DryRunOutcome.CONFIRMED_FIX:
+            dry_run.outcome = DryRunOutcome.INCONCLUSIVE
+            dry_run.checks["blocked"] = "Incomplete fidelity inputs"
+        dry_run.tfs_at_decision = current_tfs
         store.add_dry_run(dry_run)
-        try_write_audit(
+        write_audit(
             AuditEntityType.DRY_RUN,
             dry_run.id,
             "dry_run.completed",
@@ -80,11 +142,6 @@ async def dry_run_and_decide(
             logger.info("Incident %s was cancelled during its dry-run", incident.id)
             return dry_run, None
 
-        policy = store.get_policy()
-        if not policy:
-            await _set_status(incident, IncidentStatus.PROPOSAL_READY)
-            return dry_run, None
-
         decision = make_decision(
             decision_id=f"dec-{uuid.uuid4().hex[:8]}",
             proposal=proposal,
@@ -93,14 +150,24 @@ async def dry_run_and_decide(
             current_tfs=current_tfs,
             decided_at=now_iso(),
         )
-        store.add_decision(decision)
-        try_write_audit(
+        decision.evidence = {
+            "sample": sample.model_dump(by_alias=True) if sample else None,
+            "policy": policy.model_dump(by_alias=True),
+            "target": proposal.action_payload,
+            "cluster": incident.cluster if incident else None,
+            "diagnosis": incident.diagnosis.model_dump(by_alias=True)
+            if incident and incident.diagnosis
+            else None,
+            "dryRun": dry_run.model_dump(by_alias=True),
+        }
+        write_audit(
             AuditEntityType.DECISION,
             decision.id,
             f"decision.{decision.verdict.value}",
             "system",
             after=decision.model_dump(by_alias=True),
         )
+        store.add_decision(decision)
         await event_bus.publish("decision.made", decision.model_dump(by_alias=True))
 
         if _cancelled(incident):  # again: publishing the events above gave it a chance to change
@@ -129,15 +196,35 @@ async def dry_run_and_decide(
         store.release_lock(lock_key, owner)
 
 
-async def begin(proposal: FixProposal, incident: Optional[Incident], actor: User) -> str:
+async def begin(proposal: FixProposal, incident: Optional[Incident], actor: Optional[User]) -> str:
     """Take the deployment lock and mark the incident as dry-running. Returns the lock key."""
+    if incident:
+        current = store.get_incident(incident.id)
+        if current and current.status in (
+            IncidentStatus.PROMOTED,
+            IncidentStatus.RESOLVED,
+            IncidentStatus.REJECTED,
+            IncidentStatus.DRY_RUNNING,
+        ):
+            raise promotion_service.PromotionRefused(409, "Incident is no longer eligible")
     if is_running(proposal.id):
         raise promotion_service.PromotionRefused(
             409, "A dry-run of this proposal is already running"
         )
-    key = promotion_service.lock_deployment(
-        proposal, incident, promotion_service.fix_owner(proposal)
-    )
+    key = promotion_service.deployment_key(proposal, incident)
+    # acquire_lock renews repeated owners, so claim admission with a unique lease first.
+    admission, owner = "begin:" + key, uuid.uuid4().hex
+    if not store.acquire_lock(admission, owner, 30):
+        raise promotion_service.PromotionRefused(409, "Another evaluation is starting")
+    try:
+        if store.get_lock_owner(key) == promotion_service.fix_owner(proposal):
+            raise promotion_service.PromotionRefused(409, "Already evaluating this proposal")
+        current = store.get_incident(incident.id) if incident else None
+        if current and current.status != incident.status:
+            raise promotion_service.PromotionRefused(409, "Incident changed during admission")
+        promotion_service.lock_deployment(proposal, incident, promotion_service.fix_owner(proposal))
+    finally:
+        store.release_lock(admission, owner)
     try_write_audit(
         AuditEntityType.DRY_RUN,
         proposal.id,
@@ -150,7 +237,7 @@ async def begin(proposal: FixProposal, incident: Optional[Incident], actor: User
 
 
 def start_dry_run_job(
-    proposal: FixProposal, incident: Optional[Incident], actor: User, lock_key: str
+    proposal: FixProposal, incident: Optional[Incident], actor: Optional[User], lock_key: str
 ) -> None:
     async def _job() -> None:
         try:
@@ -177,7 +264,9 @@ async def recover_abandoned_dry_runs() -> list[str]:
     nobody holding the lock (it expires after ``TWYN_DEPLOYMENT_LOCK_SECONDS``), was
     abandoned: it goes back to ``proposal_ready`` so someone can run it again.
     """
-    started = {a.entity_id for a in store.all_audit_entries("dry_run") if a.action == "dry_run.started"}
+    started = {
+        a.entity_id for a in store.all_audit_entries("dry_run") if a.action == "dry_run.started"
+    }
     freed: list[str] = []
     for incident in store.all_incidents():
         if incident.status != IncidentStatus.DRY_RUNNING:
@@ -190,9 +279,16 @@ async def recover_abandoned_dry_runs() -> list[str]:
             continue
         if store.get_lock_owner(promotion_service.deployment_key(proposal, incident)):
             continue
-        try_write_audit(AuditEntityType.DRY_RUN, proposal.id, "dry_run.abandoned", "system",
-                        after={"incidentId": incident.id,
-                               "reason": "the API stopped before the dry-run finished"})
+        try_write_audit(
+            AuditEntityType.DRY_RUN,
+            proposal.id,
+            "dry_run.abandoned",
+            "system",
+            after={
+                "incidentId": incident.id,
+                "reason": "the API stopped before the dry-run finished",
+            },
+        )
         await _set_status(incident, IncidentStatus.PROPOSAL_READY)
         freed.append(incident.id)
     if freed:

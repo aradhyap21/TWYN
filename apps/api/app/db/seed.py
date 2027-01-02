@@ -8,9 +8,13 @@ and demo users.
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 
-from app.models.audit import AuditEntry, AuditEntityType
+from app.core.config import settings
+from app.core.security import hash_password
+from app.db.store import store
+from app.models.audit import AuditEntityType, AuditEntry
 from app.models.auth import User, UserRole
 from app.models.decision import Decision, Verdict
 from app.models.dry_run import DryRunOutcome, DryRunResult
@@ -26,9 +30,6 @@ from app.models.policy import Policy, PolicyVersion, PolicyWeights
 from app.models.promotion import Promotion, PromotionStatus
 from app.models.proposal import ActionType, FixProposal
 from app.models.twin import TwinFidelitySnapshot
-from app.core.config import settings
-from app.core.security import hash_password
-from app.db.store import store
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,8 @@ def seed_all() -> None:
 
     _seed_users()
     _seed_policy()
+    if os.getenv("TWYN_TWIN_BACKEND") == "kube":
+        return  # Keep demo incidents and fabricated measurements out of paired runs.
     _seed_tfs_history()
     _seed_incidents()
     _seed_audit_entries()
@@ -80,6 +83,8 @@ def _seed_users() -> None:
     ]
     password_hash = hash_password(settings.DEMO_PASSWORD)
     for u in users:
+        if os.getenv("TWYN_TWIN_BACKEND") == "kube":
+            u.clusters = [os.getenv("TWYN_PROD_CLUSTER", "twyn-prod")]
         store.add_user(u, password_hash)
 
 
@@ -131,9 +136,11 @@ def _seed_tfs_history() -> None:
         from app.services.trust_scorer import compute_tfs
 
         policy = store.get_policy()
-        tfs = compute_tfs(
-            base_traffic, base_config, freshness, stability, policy.weights
-        ) if policy else 0.85
+        tfs = (
+            compute_tfs(base_traffic, base_config, freshness, stability, policy.weights)
+            if policy
+            else 0.85
+        )
 
         snapshot = TwinFidelitySnapshot(
             timestamp=_ts(minutes_ago),

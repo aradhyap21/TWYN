@@ -26,18 +26,18 @@ class PrometheusClient:
         return body["data"]["result"]
 
     async def scalar(self, template: Optional[str], fmt: dict[str, str]) -> Optional[float]:
-        """First value of an instant query, or None if unset, empty or failing."""
+        """Return a single finite instant-query value. Ambiguous or missing results are unknown."""
         if not template:
             return None
         try:
             result = await self._query(fill(template, fmt))
+            if len(result) != 1:
+                return None
+            value = float(result[0]["value"][1])
         except Exception as e:
-            logger.warning("prometheus query failed (%s): %s", self.base_url, e)
+            logger.warning("Prometheus scalar query failed (%s)", type(e).__name__)
             return None
-        if not result:
-            return None
-        v = float(result[0]["value"][1])
-        return None if math.isnan(v) else v
+        return value if math.isfinite(value) else None
 
     async def vector(self, promql: str) -> dict[str, float]:
         """Instant vector keyed by its label set; empty on failure."""

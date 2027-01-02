@@ -14,9 +14,11 @@ import os
 import sys
 from pathlib import Path
 
-from app.db.store import init_store, store
+from app.db.store import database_url, init_store, run_migrations, store
 from app.models.auth import UserRole
+from app.models.policy import Policy, PolicyVersion
 from app.services import users as user_service
+from app.services.audit import now_iso
 
 
 def _password(args: argparse.Namespace) -> str | None:
@@ -78,6 +80,9 @@ def main(argv: list[str] | None = None) -> int:
     r.set_defaults(sso_only=False)
 
     sub.add_parser("list-users", help="List users")
+    sub.add_parser("migrate", help="Run the database migrations in a deployment step")
+    policy = sub.add_parser("initialize-policy", help="Load the reviewed initial policy once")
+    policy.add_argument("file", type=argparse.FileType("r"))
 
     k = sub.add_parser("new-signing-key", help="Make the key pair that signs Agent-BOMs")
     k.add_argument("--out", required=True, help="Folder to write attestation.key and .pub to")
@@ -86,7 +91,33 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "new-signing-key":
         new_signing_key(args.out)
         return 0
+    if args.cmd in ("migrate", "initialize-policy") and not database_url():
+        p.error("Set TWYN_DATABASE_URL to a durable database")
+    if args.cmd == "migrate":
+        run_migrations(database_url())
+        return 0
     init_store()
+    if args.cmd == "initialize-policy":
+        with args.file:
+            policy = Policy.model_validate_json(args.file.read())
+        if store.get_policy() is not None:
+            if store.get_policy() != policy:
+                p.error("Policy exists. Apply changes through the policy API.")
+            return 0
+        if not abs(sum(policy.weights.model_dump().values()) - 1) < 1e-9:
+            p.error("Policy weights must sum to 1")
+        store.set_policy(
+            policy,
+            PolicyVersion(
+                version=1,
+                policy=policy,
+                changedAt=now_iso(),
+                changedBy="cli",
+                changeDescription="Reviewed initial policy",
+            ),
+        )
+        print("Initialized policy version 1")
+        return 0
     try:
         if args.cmd == "create-user":
             pw = _password(args)

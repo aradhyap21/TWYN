@@ -328,12 +328,13 @@ def test_config_parity_sees_config_map_drift(change):
 def test_data_lag_prefers_the_metric_then_the_last_resync():
     prod, twin = pair()
     lag = Prom(scalars={"lag": 42.04})
-    assert sample(source(prod, twin, None, lag, data_lag_query="lag")).data_freshness_seconds == 42
+    assert sample(source(prod, twin, None, lag, data_lag_query="lag")).data_freshness_seconds == 42.04
     ago = (datetime.now(timezone.utc) - timedelta(seconds=600)).isoformat()
     twin.namespaces[NS]["metadata"]["annotations"] = {SYNCED_AT: ago}
     silent = Prom(scalars={"lag": None})
     f = sample(source(prod, twin, None, silent, data_lag_query="lag"))
-    assert f.data_freshness_seconds == pytest.approx(600, abs=5)
+    assert f.data_freshness_seconds == 3600, "missing configured metric must block trust"
+    assert sample(source(prod, twin)).data_freshness_seconds == pytest.approx(600, abs=5)
 
 
 def test_stability_drops_with_dead_nodes_and_churn():

@@ -2,6 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Decision, DryRunResult, FixProposal, Incident, Promotion } from "./types";
 
+export const needsDiagnosis = (i: Incident) =>
+  i.status === "diagnosing" && i.diagnosis?.reasoningTrace.some((step) => step.action === "Manual diagnosis required");
+
 export const useIncidents = () =>
   useQuery({ queryKey: ["incidents"], queryFn: () => api.incidents.list({ pageSize: 100 }), refetchInterval: 15000 });
 

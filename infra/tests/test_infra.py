@@ -190,12 +190,13 @@ def test_isolation_starts_from_deny_all():
 STUB = """#!/usr/bin/env python3
 import json, os, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+manifest = [sys.stdin.read()] if args[-3:] == ["apply", "-f", "-"] else []
 with open(os.environ["STUB_LOG"], "a") as f:
-    f.write(json.dumps([name, *args]) + "\\n")
+    f.write(json.dumps([name, *args, *manifest]) + "\\n")
 line = " ".join(args)
 if name == "kind" and args[:2] == ["get", "clusters"]:
     print(os.environ.get("STUB_CLUSTERS", ""))
-elif "get nodes" in line:
+elif "get nodes" in line or "get node/twyn-twin-control-plane" in line:
     print("10.0.0.9", end="")
 elif "create token" in line:
     print(os.environ.get("STUB_TOKEN", "a-token"))
@@ -296,13 +297,29 @@ def test_up_creates_missing_clusters_and_fences_only_the_twin(run):
     assert len(created) == 1 and created[0][4].endswith("/twin.yaml")
     fenced = [c[2] for c in calls if "network-policies.yaml" in str(c)]
     assert fenced == ["kind-twyn-twin"]
+    probes = [
+        c
+        for c in calls
+        if c[3:6] == ["apply", "-f", "-"] and "allow-reviewed-service-probes" in c[-1]
+    ]
+    assert len(probes) == 1 and probes[0][2] == "kind-twyn-twin"
+    rule = yaml.safe_load(probes[0][-1])
+    assert rule["spec"]["policyTypes"] == ["Ingress"]
+    assert rule["spec"]["ingress"] == [
+        {
+            "from": [{"ipBlock": {"cidr": "10.0.0.9/32"}}],
+            "ports": [{"protocol": "TCP", "port": 9898}],
+        }
+    ]
     applied = {Path(a) for c in calls if "apply" in c for a in c if a.startswith("/")}
     assert all(a.exists() for a in applied)
     stamped = [c for c in calls if "annotate" in c]
     assert [c[2] for c in stamped] == ["kind-twyn-twin"]
     stamp = next(a for a in stamped[0] if a.startswith("twyn.dev/synced-at="))
     # app/twin/kube.py subtracts this from an aware "now", so it needs its UTC offset.
-    assert re.fullmatch(r"twyn.dev/synced-at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", stamp)
+    assert re.fullmatch(
+        r"twyn.dev/synced-at=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", stamp
+    )
 
 
 def test_preloaded_images_are_the_ones_the_manifests_use():
@@ -330,8 +347,10 @@ def test_up_creates_the_accounts_where_they_belong(run, tmp_path):
     }
     assert applied == {
         ("kind-twyn-prod", "reader.yaml"),
+        ("kind-twyn-prod", "probe.yaml"),
         ("kind-twyn-twin", "reader.yaml"),
         ("kind-twyn-prod", "applier.yaml"),
+        ("kind-twyn-prod", "agent.yaml"),
         ("kind-twyn-twin", "dry-runner.yaml"),
     }
     reach = {}
@@ -344,6 +363,8 @@ def test_up_creates_the_accounts_where_they_belong(run, tmp_path):
         "reader": ["kind-twyn-prod", "kind-twyn-twin"],
         "dry-runner": ["kind-twyn-twin"],
         "applier": ["kind-twyn-prod"],
+        **{k:["kind-twyn-prod"] for k in ("scale","restart","config")},
+        "agent": ["kind-twyn-prod"],
     }
     env = (INFRA / "kind/twin.env").read_text()
     for name in reach:
@@ -363,3 +384,12 @@ def test_permission_check_fails_unless_every_answer_is_the_expected_one(run, ans
     assert p.returncode != 0 and "FAIL" in p.stdout
     # An account that can do everything, nothing, or can't be asked: all are caught.
     assert ("applier on kind-twyn-prod: get secrets" in p.stdout) and "ok" in p.stdout or not answer
+
+
+def test_permission_check_uses_subresources_instead_of_object_names(run):
+    _, calls = run("k8s/rbac/check.sh")
+    probes = [c[c.index("can-i") + 1:] for c in calls if "can-i" in c]
+    assert ["get", "pods", "--subresource=log"] in probes
+    assert ["patch", "deployments.apps", "--subresource=scale"] in probes
+    assert ["create", "pods", "--subresource=exec"] in probes
+    assert all("/" not in probe[1] for probe in probes)

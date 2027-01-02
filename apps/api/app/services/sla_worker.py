@@ -4,19 +4,18 @@ The same loop also frees incidents whose dry-run was cut off by an API restart
 (``remediation.recover_abandoned_dry_runs``).
 
 Every ``TWYN_SLA_CHECK_SECONDS`` it looks for escalated decisions older than the policy's
-``escalationSlaMinutes``. Each one is paged once, even with several API replicas, because
-``store.mark_paged`` lets only one caller claim it. If the webhook doesn't accept the page, the
-claim is given back and the next check tries again.
+``escalationSlaMinutes``. Delivery uses an expiring claim and a stable idempotency key. Receivers can deduplicate retries.
 
 ``TWYN_PAGER_WEBHOOK_URL`` takes a Slack incoming-webhook URL, or any URL that accepts a
 JSON POST (the body has Slack's ``text`` plus structured fields). Without it the page is
-only logged, audited and sent to the live feed.
+reported as unconfigured.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -82,16 +81,18 @@ async def send_page(body: dict[str, Any], url: str = "") -> bool:
     url = url or settings.PAGER_WEBHOOK_URL
     if not url:
         logger.warning("PAGE (no TWYN_PAGER_WEBHOOK_URL set): %s", body["text"])
-        return True
+        return False
+    key = body.get("decisionId") or body.get("promotionId")
+    headers = {"Idempotency-Key": f"twyn:{key}"} if key else {}
     async with httpx.AsyncClient(timeout=10) as client:
         for attempt in range(3):
             try:
-                r = await client.post(url, json=body)
+                r = await client.post(url, json=body, headers=headers)
                 if r.status_code < 300:
                     return True
                 logger.warning("Pager webhook answered %s", r.status_code)
             except httpx.HTTPError as e:
-                logger.warning("Pager webhook failed: %s", e)
+                logger.warning("Pager webhook failed (%s)", type(e).__name__)
             await asyncio.sleep(2**attempt)
     return False
 
@@ -100,30 +101,42 @@ _failing: set[str] = set()  # pages this process has already reported as not get
 
 
 async def check_once(now: Optional[datetime] = None) -> list[str]:
-    """Page every overdue escalation nobody was paged for. Returns the decision ids tried."""
+    """Page every overdue escalation nobody was paged for. Returns the decision ids delivered."""
     policy = store.get_policy()
     paged: list[str] = []
     for decision, age in overdue_escalations(now):
-        if not store.mark_paged(decision.id, now_iso()):
-            continue  # already paged, by us or another replica
-        body = _page_body(decision, age, policy.escalation_sla_minutes)
-        ok = await send_page(body)
-        paged.append(decision.id)
-        if not ok:
-            store.unmark_paged(decision.id)
-            if decision.id in _failing:
-                continue  # said so already; don't fill the audit log while the webhook is down
-            _failing.add(decision.id)
-        else:
-            _failing.discard(decision.id)
-        try_write_audit(
-            AuditEntityType.DECISION,
-            decision.id,
-            "escalation.sla_paged" if ok else "escalation.sla_page_failed",
-            "system",
-            after=body,
-        )
-        await event_bus.publish("escalation.sla_breached", {**body, "paged": ok})
+        key = f"sla-page:{decision.id}"
+        owner = uuid.uuid4().hex
+        if store.page_delivered(decision.id) or not store.acquire_lock(key, owner, 60):
+            continue
+        try:
+            current = store.get_decision(decision.id)
+            if (
+                not current
+                or current.verdict != Verdict.ESCALATED
+                or store.page_delivered(decision.id)
+            ):
+                continue
+            body = _page_body(current, age, policy.escalation_sla_minutes)
+            ok = await send_page(body)
+            if ok:
+                _failing.discard(decision.id)
+                if store.mark_paged(decision.id, now_iso()):
+                    paged.append(decision.id)
+            elif decision.id in _failing:
+                continue
+            else:
+                _failing.add(decision.id)
+            try_write_audit(
+                AuditEntityType.DECISION,
+                decision.id,
+                "escalation.sla_paged" if ok else "escalation.sla_page_failed",
+                "system",
+                after=body,
+            )
+            await event_bus.publish("escalation.sla_breached", {**body, "paged": ok})
+        finally:
+            store.release_lock(key, owner)
     return paged
 
 

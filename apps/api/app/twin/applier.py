@@ -12,7 +12,6 @@ It runs the same ``apply_action`` the twin was tested with, and adds what produc
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from typing import Any, Optional
@@ -34,6 +33,7 @@ from app.twin.kube import (
     template_key,
     verified_state,
 )
+from app.twin.mutations import execute
 from app.twin.prometheus import PrometheusClient
 
 logger = logging.getLogger(__name__)
@@ -48,17 +48,40 @@ class NotAppliedError(RuntimeError):
 
 
 class KubeProductionApplier:
-    def __init__(self, s: KubeSettings, clients: KubeClients) -> None:
-        self.s, self.k = s, clients
+    def __init__(self, s: KubeSettings, clients: KubeClients, action_clients=None) -> None:
+        self.s, self.k, self.action_clients = s, clients, action_clients
+
+    def _bound(self, proposal):
+        if not self.action_clients:
+            return self
+        key = proposal.action_type.value
+        if proposal.action_type == ActionType.CUSTOM_SCRIPT:
+            raise NotAppliedError("No credential for this action")
+        clients = self.action_clients(key)
+        if not all(clients.kubeconfigs.values()):
+            raise NotAppliedError("Dedicated action credentials required")
+        return KubeProductionApplier(self.s, clients)
+
+    async def apply_verified(self, proposal, incident, state):
+        await execute(
+            "verified_" + proposal.action_type.value,
+            lambda: self._bound(proposal)._apply(proposal, incident, state),
+        )
 
     async def apply(self, proposal: FixProposal, incident: Optional[Incident]) -> None:
-        change = await asyncio.to_thread(self._apply, proposal, incident)
+        change = await execute(
+            "apply_" + proposal.action_type.value,
+            lambda: self._bound(proposal)._apply(proposal, incident),
+        )
         logger.info("Applied %s to %s: %s", proposal.id, self.s.prod_cluster, change)
 
     async def rollback(
         self, promotion: Promotion, proposal: FixProposal, incident: Optional[Incident]
     ) -> None:
-        await asyncio.to_thread(self._rollback, proposal, incident)
+        await execute(
+            "undo_" + proposal.action_type.value,
+            lambda: self._bound(proposal)._rollback(proposal, incident),
+        )
         logger.info("Undid %s (%s) in %s", promotion.id, proposal.id, self.s.prod_cluster)
 
     # ── The synchronous parts, run in a worker thread ──
@@ -77,11 +100,15 @@ class KubeProductionApplier:
             raise NotAppliedError(f"namespace {ns} is not managed by Twyn, only {self.s.namespace}")
         return name, ns
 
-    def _apply(self, proposal: FixProposal, incident: Optional[Incident]) -> str:
+    def _apply(
+        self, proposal: FixProposal, incident: Optional[Incident], required_state=None
+    ) -> str:
         name, ns = self._target(proposal, incident)
         apps, core = self.k.apps(self.s.prod_cluster), self.k.core(self.s.prod_cluster)
 
         verified = self._verified(proposal, ns)
+        if required_state is not None and verified != required_state:
+            raise NotAppliedError("Missing or replaced twin verification state")
         if verified and verified != state_of(apps, core, proposal, ns):
             raise NotAppliedError(f"{name} has changed since the dry-run; run the dry-run again")
 
