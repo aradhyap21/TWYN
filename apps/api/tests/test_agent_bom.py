@@ -15,6 +15,7 @@ from app.core.chain import GENESIS, canonical, digest
 from app.core.config import settings
 from app.db.store import store
 from app.models.audit import AuditEntityType
+from app.models.incident import IncidentStatus
 from app.models.promotion import PromotionStatus
 from app.services import attestation, promotion
 from app.services.audit import now_iso, write_audit
@@ -415,7 +416,7 @@ def proposed(monkeypatch, mode: str | None, headers: dict | None = None):
     )
     d = new_decision()
     incident = store.get_incident("inc-t1")
-    incident.status = "diagnosing"
+    incident.status = IncidentStatus.DIAGNOSING
     store.update_incident(incident)
     r = client.post(
         "/api/v1/incidents/inc-t1/proposals",
