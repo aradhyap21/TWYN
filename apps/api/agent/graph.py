@@ -1,6 +1,8 @@
 """Bounded diagnosis. The only model inputs are typed telemetry and a fixed instruction."""
 
 import asyncio
+import hashlib
+import inspect
 import json
 import os
 from typing import Literal, TypedDict
@@ -89,6 +91,46 @@ Example for an elevated error ratio with zero crashes:
 "rationale":"No crashes, CPU and latency are normal, but 18% of requests fail. Add a replica."}"""
 
 
+# Model builds seen on the Ollama server, by name: the digest of the weights actually served.
+_builds: dict[str, str] = {}
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def provenance(mode: str) -> dict:
+    """What the in-process agent ran with, for the signed Agent-BOM."""
+    if mode == "fixture":
+        rules = inspect.getsource(offline) + inspect.getsource(candidates)
+        return {"rulesSha256": sha256(rules)}
+    name = os.getenv("TWYN_AGENT_MODEL", "qwen3:1.7b")
+    return {
+        # The fixed instruction. The per-incident schema only narrows it to the allowed pairs.
+        "promptSha256": sha256(INSTRUCTIONS),
+        "schemaSha256": sha256(json.dumps(Finding.model_json_schema(), sort_keys=True)),
+        "modelDigest": _builds.get(name),  # None: the server never said which build it served
+    }
+
+
+async def learn_build(client: httpx.AsyncClient, url: str, name: str) -> None:
+    """Best effort: ask the server for the digest of the model it serves under this name."""
+    if name in _builds:
+        return
+    try:
+        response = await client.get(url + "/api/tags")
+        response.raise_for_status()
+        names = {name, name + ":latest"}
+        for item in response.json().get("models") or []:
+            if item.get("name") in names or item.get("model") in names:
+                digest = str(item.get("digest", ""))
+                if digest and len(digest) <= 128:
+                    _builds[name] = digest
+                return
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return
+
+
 async def ollama(evidence: Evidence) -> Finding:
     request = {
         "model": os.getenv("TWYN_AGENT_MODEL", "qwen3:1.7b"),
@@ -111,6 +153,7 @@ async def ollama(evidence: Evidence) -> Finding:
                 data.extend(chunk)
                 if len(data) > 16384:
                     raise ValueError("Oversized model reply")
+        await learn_build(client, url, request["model"])
     return Finding.model_validate_json(json.loads(data)["message"]["content"])
 
 

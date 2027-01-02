@@ -451,9 +451,15 @@ def test_the_record_names_the_model_that_proposed_the_fix(keys, applier, monkeyp
     from twyn_tools.contracts import Target
     from twyn_tools.servers import scoped_servers
 
+    from agent.graph import INSTRUCTIONS, _builds
+
+    monkeypatch.setitem(_builds, "test-model:1b", "sha256:feed")
     bom = proposed(monkeypatch, "ollama")
     assert bom.agent["name"] == "twyn-agent" and bom.agent["simulated"] is False
     assert bom.model == "test-model:1b"
+    # The exact prompt and model build it ran with, not only the model's name.
+    assert bom.agent["promptSha256"] == digest_of(INSTRUCTIONS)
+    assert bom.agent["modelDigest"] == "sha256:feed"
     servers = scoped_servers(Target(service="svc-1", namespace="production", cluster="c"))
     tools = {t.name for s in servers for t in asyncio.run(s.list_tools())}
     assert set(bom.tool_permissions) == tools, "the tools it really had"
@@ -464,6 +470,21 @@ def test_the_rule_based_agent_is_not_passed_off_as_a_model(keys, applier, monkey
     bom = proposed(monkeypatch, "fixture")
     assert bom.agent["name"] == "twyn-agent" and bom.agent["simulated"] is True
     assert bom.model is None
+    assert len(bom.agent["rulesSha256"]) == 64
+
+
+def test_records_signed_before_the_prompt_was_recorded_still_verify(keys, applier, monkeypatch):
+    """A record shaped as before this change (no prompt or build) still verifies."""
+    monkeypatch.setattr("agent.graph.provenance", lambda mode: {})
+    old = proposed(monkeypatch, "ollama")
+    assert old.agent == {"name": "twyn-agent", "version": "1.0.0", "simulated": False}
+    assert problems(bundle(), keys) == []
+
+
+def digest_of(text):
+    import hashlib
+
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def test_an_agent_outside_this_process_is_recorded_as_unidentified(keys, applier, monkeypatch):

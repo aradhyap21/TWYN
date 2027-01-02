@@ -1,6 +1,7 @@
 """Person 1 contracts. All model, cluster and control-plane tests are local."""
 
 import asyncio
+import hashlib
 import json
 import runpy
 import sys
@@ -651,6 +652,12 @@ def test_ollama_request_and_reply(monkeypatch):
     }
 
     def handler(request):
+        if request.url.path == "/api/tags":
+            models = [
+                {"name": "other:1b", "digest": "bad"},
+                {"name": "qwen3:1.7b", "digest": "abc123"},
+            ]
+            return httpx.Response(200, json={"models": models})
         sent.update(json.loads(request.content))
         return httpx.Response(200, json={"message": {"content": json.dumps(reply)}})
 
@@ -679,6 +686,12 @@ def test_ollama_request_and_reply(monkeypatch):
     assert schema["properties"]["action"]["enum"] == ["rollback_deployment", "scale", "abstain"]
     assert "rationale" in schema["required"]
     assert json.loads(sent["messages"][1]["content"]) == e.model_dump()
+    from agent.graph import INSTRUCTIONS, provenance
+
+    record = provenance("ollama")
+    assert record["modelDigest"] == "abc123"
+    assert record["promptSha256"] == hashlib.sha256(INSTRUCTIONS.encode()).hexdigest()
+    assert provenance("fixture").keys() == {"rulesSha256"}
 
 
 def test_measured_mttr_replaces_the_modelled_one(tmp_path, monkeypatch):
