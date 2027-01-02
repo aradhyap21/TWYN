@@ -242,7 +242,7 @@ def run(tmp_path):
     return go
 
 
-@pytest.mark.parametrize("mode", ["crashloop", "oom", "cpu"])
+@pytest.mark.parametrize("mode", ["crashloop", "oom", "cpu", "latency"])
 def test_chaos_ships_each_fault_as_a_valid_new_revision(run, mode):
     p, calls = run("chaos/inject.sh", mode, "user-auth-service")
     assert p.returncode == 0, p.stderr

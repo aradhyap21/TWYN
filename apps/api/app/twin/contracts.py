@@ -74,6 +74,9 @@ class HealthSnapshot:
     crashing_pods: int = 0
     response_ok: bool | None = None
     probe_ms: float | None = None
+    # CPU used by the busiest pod as a share of its CPU limit (1.0 = pinned at the limit).
+    # Only known with a CPU query and a CPU limit on every container.
+    cpu_saturation: float | None = None
     signals_complete: bool = True
     max_latency_ms: float = 1000.0
 

@@ -42,3 +42,10 @@ apps/web/dist-demo
 # Agent-BOM signing key and anchor
 attestation.key
 anchor*.jsonl
+
+# ─── Terraform ───
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan

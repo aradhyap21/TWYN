@@ -165,7 +165,7 @@ jobs:
   twin-e2e:
     name: Digital twin end to end (kind)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
@@ -179,7 +179,7 @@ jobs:
           curl -sSLo kubectl "https://dl.k8s.io/release/$(curl -sSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
           sudo install kubectl /usr/local/bin/kubectl
       - name: Lint infra scripts
-        run: shellcheck infra/kind/*.sh infra/chaos/*.sh infra/k8s/*/*.sh
+        run: shellcheck infra/kind/*.sh infra/chaos/*.sh infra/gke/*.sh infra/k8s/*/*.sh
       - name: Bring up production and twin clusters
         run: infra/kind/up.sh
       - name: Check the twin is isolated
@@ -208,6 +208,14 @@ jobs:
         run: |
           set -a && source infra/kind/twin.env && set +a
           python infra/tests/e2e_promotion.py
+      - name: Chaos on another service (out of memory, then CPU saturation), fixed through the twin
+        env:
+          TWYN_PROMOTION_WATCH_SECONDS: "90"
+          E2E_CHAOS_MODES: oom,cpu
+          E2E_CHAOS_DEPLOYMENT: order-gateway
+        run: |
+          set -a && source infra/kind/twin.env && set +a
+          python infra/tests/e2e_chaos.py
       - name: Cluster state on failure
         if: failure()
         run: |

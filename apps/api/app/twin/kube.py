@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -28,7 +29,7 @@ from app.models.proposal import ActionType, FixProposal
 from app.twin import outcome as rules
 from app.twin.contracts import FidelityInputs, HealthSnapshot, ResponseContract, UnknownClusterError
 from app.twin.mutations import execute
-from app.twin.prometheus import PrometheusClient, cosine_similarity
+from app.twin.prometheus import PrometheusClient, cosine_similarity, fill
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +53,16 @@ class KubeSettings:
     poll_interval_s: float = 3.0
     sync_before_dry_run: bool = True
     reproduce_timeout_s: float = 60.0
+    # A pod's CPU rate only means something once the rate window has a few scrapes of it.
+    # Younger pods don't count, and a dry-run waits this long after a rollout to measure.
+    cpu_warmup_s: float = 50.0
     prod_prometheus_url: Optional[str] = None
     twin_prometheus_url: Optional[str] = None
     error_rate_query: Optional[str] = None  # may use $deployment and $namespace
     latency_p99_query: Optional[str] = None
+    # CPU cores per pod: one series per pod, with a ``pod`` label. Only pods that are live
+    # right now count, so a pod that just terminated can't keep a fixed service looking hot.
+    cpu_query: Optional[str] = None
     traffic_query: Optional[str] = None  # must return one series per service
     data_lag_query: Optional[str] = None
     response_contracts: dict[str, ResponseContract] | None = None
@@ -152,9 +159,9 @@ def _pod_status(pod: Any) -> tuple[str, bool, int]:
     return text, ready, restarts
 
 
-def deployment_health(
+def _deployment_state(
     apps: Any, core: Any, name: str, namespace: str
-) -> tuple[HealthSnapshot, Any]:
+) -> tuple[HealthSnapshot, Any, list[str]]:
     dep = apps.read_namespaced_deployment(name, namespace)
     pods = core.list_namespaced_pod(namespace, label_selector=_selector(dep)).items
     live = [p for p in pods if not p.metadata.deletion_timestamp]
@@ -169,7 +176,57 @@ def deployment_health(
         pod_count=len(live),
         crashing_pods=crashing,
     )
+    return snap, dep, live
+
+
+def deployment_health(
+    apps: Any, core: Any, name: str, namespace: str
+) -> tuple[HealthSnapshot, Any]:
+    snap, dep, _ = _deployment_state(apps, core, name, namespace)
     return snap, dep
+
+
+def cpu_cores(quantity: Any) -> Optional[float]:
+    """A Kubernetes CPU quantity ("200m", "1", "0.5") in cores, or None if it isn't one."""
+    text = str(quantity).strip() if quantity is not None else ""
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(m?)", text)
+    if not m:
+        return None
+    value = float(m.group(1)) / (1000 if m.group(2) else 1)
+    return value if value > 0 else None
+
+
+def cpu_limit(dep: Any) -> Optional[float]:
+    """Total CPU limit of one pod, or None if any container may use CPU without a limit."""
+    total = 0.0
+    for c in dep.spec.template.spec.containers or []:
+        limits = getattr(getattr(c, "resources", None), "limits", None) or {}
+        cores = cpu_cores(limits.get("cpu"))
+        if cores is None:
+            return None
+        total += cores
+    return total or None
+
+
+def warm_pods(pods: list[Any], warmup_s: float) -> list[str]:
+    """Names of the pods that have run long enough for their CPU rate to be trusted."""
+    now = datetime.now(timezone.utc)
+    out = []
+    for p in pods:
+        started = getattr(p.status, "start_time", None)
+        if started is None or (now - started).total_seconds() >= warmup_s:
+            out.append(p.metadata.name)
+    return out
+
+
+def busiest_pod(series: dict[str, float], live: list[str]) -> Optional[float]:
+    """The highest value among series whose ``pod`` label is a live pod, or None."""
+    wanted, values = set(live), []
+    for key, value in series.items():
+        labels = dict(part.split("=", 1) for part in key.split(",") if "=" in part)
+        if labels.get("pod") in wanted and math.isfinite(value) and value >= 0:
+            values.append(value)
+    return max(values, default=None)
 
 
 async def measure(
@@ -181,14 +238,20 @@ async def measure(
     ns: str,
 ) -> tuple[HealthSnapshot, Any]:
     """A deployment's health in one cluster, with that cluster's Prometheus when it has one."""
-    h, dep = await asyncio.to_thread(
-        deployment_health, clients.apps(cluster), clients.core(cluster), name, ns
+    h, dep, live = await asyncio.to_thread(
+        _deployment_state, clients.apps(cluster), clients.core(cluster), name, ns
     )
     if prom:
         fmt = {"deployment": name, "namespace": ns}
         err = await prom.scalar(s.error_rate_query, fmt)
         lat = await prom.scalar(s.latency_p99_query, fmt)
         h = dataclasses.replace(h, error_rate=err, latency_p99_ms=lat)
+        limit = cpu_limit(dep) if s.cpu_query else None
+        if limit:
+            warm = warm_pods(live, s.cpu_warmup_s)
+            used = busiest_pod(await prom.vector(fill(s.cpu_query, fmt)), warm) if warm else None
+            if used is not None:
+                h = dataclasses.replace(h, cpu_saturation=round(used / limit, 4))
     if s.response_contracts is not None:
         contract = s.response_contracts.get(name)
         ok, elapsed = False, None
@@ -621,6 +684,9 @@ class KubeDryRunner:
                     lambda: apply_action(apps, core, proposal, self.s.namespace, prod_apps),
                 )
                 settled = await self._wait_rollout(name, ns)
+                if self.s.cpu_query and settled:
+                    # New pods' CPU isn't readable yet: measuring now would miss a hot release.
+                    await self._sleep(self.s.cpu_warmup_s)
                 after, after_restarts = await self._observe(name, ns)
             except UnsupportedActionError as e:
                 return result(DryRunOutcome.INCONCLUSIVE, reason=str(e))

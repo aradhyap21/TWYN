@@ -32,7 +32,7 @@ from app.services import promotion as promotion_service
 from app.services.audit import try_write_audit
 from app.services.sla_worker import send_page
 from app.twin.contracts import HealthSnapshot, ProductionHealth
-from app.twin.outcome import HEALTHY_ERROR_RATE, is_healthy
+from app.twin.outcome import CPU_SATURATED, HEALTHY_ERROR_RATE, is_healthy
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,8 @@ def _problem(h: HealthSnapshot, rolled_out: bool, restarted: bool) -> Optional[s
         return "Service latency above the verification limit"
     if h.error_rate is not None and h.error_rate > HEALTHY_ERROR_RATE:
         return f"{h.error_rate:.0%} of requests failing"
+    if h.cpu_saturation is not None and h.cpu_saturation >= CPU_SATURATED:
+        return f"CPU at {h.cpu_saturation:.0%} of its limit"
     if restarted:
         return "pods keep restarting"
     return f"rollout not finished, {h.ready_replicas} of {h.desired_replicas} pods ready"
