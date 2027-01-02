@@ -1,0 +1,60 @@
+{
+  "postgresql": {
+    "experiment": "promotion latency",
+    "ranAt": "2027-01-02T12:04:48+00:00",
+    "unit": "ms",
+    "runsPerVariant": 200,
+    "store": "postgresql",
+    "machine": "Linux x86_64, Python 3.13.18",
+    "notIncluded": "changing the cluster",
+    "variants": {
+      "noAuditNoAttestation": {
+        "median": 17.511,
+        "p95": 22.406,
+        "min": 9.45,
+        "max": 25.072
+      },
+      "auditOnly": {
+        "median": 24.144,
+        "p95": 29.701,
+        "min": 14.115,
+        "max": 36.338
+      },
+      "auditAndAttestation": {
+        "median": 30.946,
+        "p95": 37.313,
+        "min": 17.451,
+        "max": 45.044
+      }
+    }
+  },
+  "memory": {
+    "experiment": "promotion latency",
+    "ranAt": "2027-01-02T12:04:50+00:00",
+    "unit": "ms",
+    "runsPerVariant": 200,
+    "store": "memory",
+    "machine": "Linux x86_64, Python 3.13.18",
+    "notIncluded": "changing the cluster",
+    "variants": {
+      "noAuditNoAttestation": {
+        "median": 0.456,
+        "p95": 0.773,
+        "min": 0.226,
+        "max": 0.936
+      },
+      "auditOnly": {
+        "median": 0.508,
+        "p95": 0.946,
+        "min": 0.27,
+        "max": 1.115
+      },
+      "auditAndAttestation": {
+        "median": 1.385,
+        "p95": 2.296,
+        "min": 0.838,
+        "max": 7.981
+      }
+    }
+  }
+}

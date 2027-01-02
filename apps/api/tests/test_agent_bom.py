@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import uuid
 
 import pytest
 
@@ -397,3 +398,80 @@ def test_production_needs_a_key_and_an_anchor(monkeypatch):
     monkeypatch.setattr(config.settings, "ATTESTATION_KEY_FILE", "/k")
     with pytest.raises(RuntimeError, match="TWYN_ANCHOR_FILE"):
         config.check_production_settings()
+
+
+# ── Which agent the record names ──
+
+
+def proposed(monkeypatch, mode: str | None, headers: dict | None = None):
+    """Submit a fix through the API, then promote it. Returns the signed record."""
+    from app.models.decision import Decision
+
+    agent_token = uuid.uuid4().hex
+    monkeypatch.setenv("TWYN_AGENT_TOKEN", agent_token)
+    monkeypatch.setenv("TWYN_AGENT_MODEL", "test-model:1b")
+    monkeypatch.setenv("TWYN_AGENT_MODE", mode) if mode else monkeypatch.delenv(
+        "TWYN_AGENT_MODE", raising=False
+    )
+    d = new_decision()
+    incident = store.get_incident("inc-t1")
+    incident.status = "diagnosing"
+    store.update_incident(incident)
+    r = client.post(
+        "/api/v1/incidents/inc-t1/proposals",
+        json={
+            "rootCause": "Containers fail during startup",
+            "confidence": 0.8,
+            "actionType": "scale",
+            "actionPayload": {"deployment": "svc-1", "targetReplicas": 4},
+        },
+        headers=headers or {"X-Twyn-Agent-Token": agent_token},
+    )
+    assert r.status_code == 201, r.text
+    fix = r.json()["id"]
+    run = store.get_dry_run(d.dry_run_result_id)
+    store.add_dry_run(run.model_copy(update={"id": "dr-new", "proposal_id": fix}))
+    store.add_decision(
+        Decision(
+            **{
+                **d.model_dump(by_alias=True),
+                "id": "dec-new",
+                "proposalId": fix,
+                "dryRunResultId": "dr-new",
+            }
+        )
+    )
+    monkeypatch.setenv("TWYN_AGENT_MODEL", "changed-later")  # the record keeps what was used
+    asyncio.run(promotion.promote("dec-new"))
+    return store.agent_boms()[-1]
+
+
+def test_the_record_names_the_model_that_proposed_the_fix(keys, applier, monkeypatch):
+    from twyn_tools.contracts import Target
+    from twyn_tools.servers import scoped_servers
+
+    bom = proposed(monkeypatch, "ollama")
+    assert bom.agent["name"] == "twyn-agent" and bom.agent["simulated"] is False
+    assert bom.model == "test-model:1b"
+    servers = scoped_servers(Target(service="svc-1", namespace="production", cluster="c"))
+    tools = {t.name for s in servers for t in asyncio.run(s.list_tools())}
+    assert set(bom.tool_permissions) == tools, "the tools it really had"
+    assert problems(bundle(), keys) == []
+
+
+def test_the_rule_based_agent_is_not_passed_off_as_a_model(keys, applier, monkeypatch):
+    bom = proposed(monkeypatch, "fixture")
+    assert bom.agent["name"] == "twyn-agent" and bom.agent["simulated"] is True
+    assert bom.model is None
+
+
+def test_an_agent_outside_this_process_is_recorded_as_unidentified(keys, applier, monkeypatch):
+    bom = proposed(monkeypatch, "off")
+    assert bom.agent["name"] == "external-agent" and bom.agent["identified"] is False
+    assert bom.model is None
+
+
+def test_a_fix_typed_in_by_a_person_names_the_person(keys, applier, monkeypatch):
+    bom = proposed(monkeypatch, "ollama", auth("admin"))
+    assert bom.agent["name"] == "operator" and bom.agent["userId"]
+    assert bom.model is None and bom.tool_permissions == []

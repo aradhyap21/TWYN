@@ -208,4 +208,7 @@ What it does not cover:
 - **Someone with the signing key and the anchor file.** They could write a new history.
 - **Rollbacks and rejected fixes** are in the audit log but get no Agent-BOM of their own.
 - **Entries from before the upgrade** are chained as they were at that moment.
-- **The agent is still the simulator**, so records say `simulated: true` and name no model.
+- **Who proposed the fix is what the API saw.** With `TWYN_AGENT_MODE=ollama` the record names
+  `twyn-agent`, its model and its tools. The rule-based `fixture` agent and the demo simulator are
+  marked `simulated: true` and name no model. A fix typed in by a person names the operator. An agent
+  that runs elsewhere with the agent token is recorded as `external-agent`, not identified.

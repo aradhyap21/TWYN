@@ -30,7 +30,7 @@ from app.models.auth import User, UserRole
 from app.models.dry_run import DryRunResult
 from app.models.incident import Diagnosis, IncidentStatus, ReasoningStep
 from app.models.proposal import ActionType, FixProposal
-from app.services import remediation
+from app.services import attestation, remediation
 from app.services.audit import now_iso, try_write_audit
 from app.services.promotion import PromotionRefused
 
@@ -197,7 +197,11 @@ async def submit_proposal(
         proposal.id,
         "proposal.created",
         caller.user or "system",
-        after={**proposal.model_dump(by_alias=True), "submittedBy": caller.label},
+        after={
+            **proposal.model_dump(by_alias=True),
+            "submittedBy": caller.label,
+            "proposer": attestation.describe_proposer(caller.user),
+        },
     )
     await event_bus.publish(
         "incident.updated",
