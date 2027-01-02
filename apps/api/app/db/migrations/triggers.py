@@ -14,6 +14,19 @@ BEFORE UPDATE OR DELETE ON audit_entries
 FOR EACH ROW EXECUTE FUNCTION twyn_audit_append_only();
 """
 
+# Row triggers don't fire on TRUNCATE, so each table needs a statement trigger as well.
+NO_TRUNCATE = {
+    table: f"""
+CREATE TRIGGER {table}_no_truncate
+BEFORE TRUNCATE ON {table}
+FOR EACH STATEMENT EXECUTE FUNCTION {function}();
+"""
+    for table, function in (
+        ("audit_entries", "twyn_audit_append_only"),
+        ("agent_boms", "twyn_agent_boms_append_only"),
+    )
+}
+
 SQLITE_NO_UPDATE = """
 CREATE TRIGGER IF NOT EXISTS audit_entries_no_update BEFORE UPDATE ON audit_entries
 BEGIN SELECT RAISE(ABORT, 'audit_entries is append-only: UPDATE is not allowed'); END;

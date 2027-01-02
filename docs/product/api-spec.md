@@ -59,7 +59,7 @@ All endpoints require a Bearer token in the `Authorization: Bearer <token>` head
 | `GET` | `/decisions/{id}` | Full decision detail with twin evidence attached |
 | `POST` | `/decisions/{id}/approve` | On-call engineer approves escalated remediation (`approver` or `admin`) |
 | `POST` | `/decisions/{id}/reject` | Reject proposed remediation with mandatory reason |
-| `POST` | `/decisions/{id}/override` | Admin manual override bypassing verification gate |
+| `POST` | `/decisions/{id}/override` | Admin manual override. Promoting needs a dry-run of the same fix, or it returns 409 |
 
 ---
 

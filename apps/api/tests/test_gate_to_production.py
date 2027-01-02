@@ -370,3 +370,20 @@ def test_override_in_both_directions(applier):
     assert store.all_audit_entries("decision")[0].action == "decision.admin_override"
     assert client.post(url, json=body, headers=admin).status_code == 409, "already promoted"
     assert len(applier.calls) == 1
+
+
+def test_override_cannot_promote_without_a_dry_run_of_this_fix(applier):
+    admin, body = auth("admin"), {"verdict": "auto_promoted", "reason": "trust me on this"}
+    for decision_id, dry_run_id in (("dec-002", "no-such-run"), ("dec-002", "dr-001")):
+        d = store.get_decision(decision_id)
+        store.update_decision(d.model_copy(update={"dry_run_result_id": dry_run_id}))
+        before = store.get_decision(decision_id)
+        r = client.post(f"/api/v1/decisions/{decision_id}/override", json=body, headers=admin)
+        assert r.status_code == 409 and "dry-run" in r.json()["detail"]
+        assert store.get_decision(decision_id) == before, "the decision is left as it was"
+    assert applier.calls == []
+    # Rejecting needs no dry-run: it changes nothing in production.
+    r = client.post(
+        "/api/v1/decisions/dec-002/override", json={**body, "verdict": "rejected"}, headers=admin
+    )
+    assert r.status_code == 200

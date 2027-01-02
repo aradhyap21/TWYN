@@ -603,12 +603,17 @@ class SqlStore(BaseStore):
         return out
 
     def reset(self) -> None:
-        # TRUNCATE skips the row-level append-only trigger; only the schema owner may run it,
-        # and the application refuses to call reset() when TWYN_ENV=production.
+        # Only the tables' owner can switch their triggers off, and the application refuses to
+        # call reset() when TWYN_ENV=production.
         names = [t.name for t in reversed(metadata.sorted_tables)]
         with self.engine.begin() as c:
             if self.engine.dialect.name == "postgresql":
+                guarded = ("audit_entries", "agent_boms")
+                for t in guarded:
+                    c.execute(sa.text(f"ALTER TABLE {t} DISABLE TRIGGER {t}_no_truncate"))
                 c.execute(sa.text(f"TRUNCATE {', '.join(names)} RESTART IDENTITY"))
+                for t in guarded:
+                    c.execute(sa.text(f"ALTER TABLE {t} ENABLE TRIGGER {t}_no_truncate"))
             else:
                 c.execute(sa.text("DROP TRIGGER IF EXISTS audit_entries_no_delete"))
                 c.execute(sa.text("DROP TRIGGER IF EXISTS agent_boms_no_delete"))
