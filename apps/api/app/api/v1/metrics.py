@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from app.api.deps import get_current_user, permitted_clusters
 from app.core.events import event_bus
+from app.core.replica import REPLICA_ID, SLOT
 from app.db.store import store
 from app.models.auth import User
 from app.models.decision import DecidedBy, Verdict
@@ -235,7 +236,7 @@ async def healthz() -> dict[str, str]:
 
 
 @router.get("/readyz")
-async def readyz(response: Response) -> dict[str, str]:
+async def readyz(response: Response) -> dict[str, Optional[str]]:
     """Kubernetes readiness probe."""
     if not store.ping():
         response.status_code = 503
@@ -252,4 +253,6 @@ async def readyz(response: Response) -> dict[str, str]:
         "service": "twyn-control-plane",
         "store": store.backend,
         "eventBus": event_bus.backend,
+        "replica": REPLICA_ID,
+        "slot": SLOT or None,
     }

@@ -43,6 +43,8 @@ jobs:
           CONTEXT: ${{ vars.RELEASE_CONTEXT }}
           API_IMAGE: ${{ steps.images.outputs.api }}
           WEB_IMAGE: ${{ steps.images.outputs.web }}
+          # bluegreen: infra/k8s/control-plane and infra/release/bluegreen.sh; otherwise a rolling update
+          STRATEGY: ${{ vars.RELEASE_STRATEGY }}
         run: |
           set -euo pipefail
           : "${CONTEXT:?Missing approved context}"
@@ -50,4 +52,8 @@ jobs:
           export KUBECONFIG="$RUNNER_TEMP/release.yaml"
           trap 'rm -f "$KUBECONFIG"' EXIT
           printf '%s' "$CONFIG" | base64 -d > "$KUBECONFIG"
-          infra/release/rollout.sh "$CONTEXT" "$API_IMAGE" "$WEB_IMAGE"
+          if [[ "$STRATEGY" == bluegreen ]]; then
+            infra/release/bluegreen.sh "$CONTEXT" "$API_IMAGE" "$WEB_IMAGE"
+          else
+            infra/release/rollout.sh "$CONTEXT" "$API_IMAGE" "$WEB_IMAGE"
+          fi

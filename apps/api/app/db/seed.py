@@ -89,7 +89,11 @@ def _seed_users() -> None:
 
 
 def seed_if_empty() -> bool:
-    """Seed the demo data once, into an empty store. Returns True if it seeded."""
+    """Seed the demo data once, into an empty store. Returns True if it seeded.
+
+    Several replicas can start together on an empty database: only the one that takes the
+    ``seed`` lock seeds; the others wait for it and then find the data there.
+    """
     if not settings.SEED_DEMO:
         return False
     if store.count_users() > 0:
@@ -97,8 +101,12 @@ def seed_if_empty() -> bool:
         return False
     if settings.ENV == "production":
         raise RuntimeError("TWYN_SEED_DEMO must be off when TWYN_ENV=production")
-    seed_all()
-    return True
+    with store.exclusive("seed"):
+        if store.count_users() > 0:  # another replica seeded while we waited
+            logger.info("Another replica seeded the demo data.")
+            return False
+        seed_all()
+        return True
 
 
 def _seed_policy() -> None:

@@ -8,7 +8,8 @@ still letting Postgres index what matters.
 from __future__ import annotations
 
 import time
-from typing import Any, Callable, Optional, TypeVar
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional, TypeVar
 
 import sqlalchemy as sa
 from pydantic import BaseModel
@@ -88,13 +89,18 @@ audit_entries = sa.Table(
         primary_key=True,
         autoincrement=True,
     ),
-    sa.Column("id", sa.String(64), nullable=False, unique=True),
+    # "" is the global chain. On Postgres the table is hash-partitioned by tenant (0006).
+    sa.Column("tenant", sa.String(128), nullable=False, server_default=""),
+    sa.Column("id", sa.String(64), nullable=False),
     sa.Column("entity_type", sa.String(32), nullable=False, index=True),
     sa.Column("entity_id", sa.String(128), nullable=False),
     sa.Column("timestamp", sa.String(40), nullable=False, index=True),
-    sa.Column("prev_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("prev_hash", sa.String(64), nullable=False),
     sa.Column("entry_hash", sa.String(64), nullable=False),
     sa.Column("doc", Doc, nullable=False),
+    # Two entries of one tenant can't follow the same one.
+    sa.UniqueConstraint("tenant", "prev_hash", name="uq_audit_entries_tenant_prev_hash"),
+    sa.UniqueConstraint("tenant", "id", name="uq_audit_entries_tenant_id"),
 )
 agent_boms = sa.Table(
     "agent_boms",
@@ -160,6 +166,13 @@ sla_pages = sa.Table(
     metadata,
     sa.Column("decision_id", sa.String(64), primary_key=True),
     sa.Column("paged_at", sa.String(40), nullable=False),
+)
+login_failures = sa.Table(
+    "login_failures",
+    metadata,
+    sa.Column("id", sa.BigInteger().with_variant(sa.Integer, "sqlite"), primary_key=True),
+    sa.Column("username", sa.String(256), nullable=False, index=True),
+    sa.Column("at", sa.Float, nullable=False),
 )
 
 
@@ -353,17 +366,25 @@ class SqlStore(BaseStore):
     def get_audit_entry(self, entry_id: str) -> Optional[AuditEntry]:
         return self._one(AuditEntry, audit_entries, id=entry_id)
 
-    def _append(self, table: sa.Table, row: Callable[[str], dict[str, Any]]) -> None:
-        """Insert ``row(hash of the newest row)``, one writer at a time."""
+    def _append(
+        self, table: sa.Table, row: Callable[[str], dict[str, Any]], tenant: Optional[str] = None
+    ) -> None:
+        """Insert ``row(hash of the newest row)``, one writer at a time per chain.
+
+        ``tenant`` names the chain in a partitioned table (the audit log); writers for
+        different tenants take different locks and never wait for each other.
+        """
+        lock = table.name if tenant is None else f"{table.name}:{tenant}"
         for attempt in range(APPEND_TRIES):
             try:
                 with self.engine.begin() as c:
                     if self.engine.dialect.name == "postgresql":
                         # Held until commit, so the next writer sees this row as the newest.
-                        c.execute(
-                            sa.text("SELECT pg_advisory_xact_lock(hashtext(:t))"), {"t": table.name}
-                        )
+                        lock_sql = sa.text("SELECT pg_advisory_xact_lock(hashtext(:t))")
+                        c.execute(lock_sql, {"t": lock})
                     newest = sa.select(table.c.entry_hash).order_by(table.c.seq.desc()).limit(1)
+                    if tenant is not None:
+                        newest = newest.where(table.c.tenant == tenant)
                     c.execute(table.insert().values(**row(c.scalar(newest) or GENESIS)))
                 return
             except IntegrityError:
@@ -372,9 +393,12 @@ class SqlStore(BaseStore):
                     raise
 
     def add_audit_entry(self, entry: AuditEntry) -> None:
+        self.assign_tenant(entry)
+
         def row(prev: str) -> dict[str, Any]:
             link_entry(entry, prev)
             return {
+                "tenant": entry.tenant or "",
                 "id": entry.id,
                 "entity_type": entry.entity_type.value,
                 "entity_id": entry.entity_id,
@@ -384,10 +408,27 @@ class SqlStore(BaseStore):
                 "doc": _doc(entry),
             }
 
+        # The table keeps ids unique per tenant; keep them unique across all of them
+        if self.get_audit_entry(entry.id):
+            raise AuditWriteError(f"Audit entry {entry.id} already exists")
         try:
-            self._append(audit_entries, row)
+            self._append(audit_entries, row, tenant=entry.tenant or "")
         except SQLAlchemyError as e:
             raise AuditWriteError(f"Could not write audit entry {entry.id}: {e}") from e
+
+    def audit_heads(self) -> dict[str, str]:
+        # The newest row of each tenant: seq only grows, so the largest seq is the head.
+        newest = (
+            sa.select(audit_entries.c.tenant, sa.func.max(audit_entries.c.seq).label("seq"))
+            .group_by(audit_entries.c.tenant)
+            .subquery()
+        )
+        q = sa.select(audit_entries.c.tenant, audit_entries.c.entry_hash).join(
+            newest,
+            (audit_entries.c.tenant == newest.c.tenant) & (audit_entries.c.seq == newest.c.seq),
+        )
+        with self.engine.connect() as c:
+            return {t: h for t, h in c.execute(q)}
 
     def audit_chain(self) -> list[AuditEntry]:
         return self._many(AuditEntry, sa.select(audit_entries.c.doc).order_by(audit_entries.c.seq))
@@ -487,6 +528,46 @@ class SqlStore(BaseStore):
                 ).first()
                 is not None
             )
+
+    # ── Sign-in throttling ──
+    def record_login_failure(self, username: str, at: float) -> None:
+        with self.engine.begin() as c:
+            c.execute(login_failures.insert().values(username=username, at=at))
+
+    def count_login_failures(self, username: str, since: float) -> int:
+        with self.engine.begin() as c:
+            c.execute(
+                login_failures.delete().where(
+                    (login_failures.c.username == username) & (login_failures.c.at < since)
+                )
+            )
+            return c.execute(
+                sa.select(sa.func.count())
+                .select_from(login_failures)
+                .where(login_failures.c.username == username)
+            ).scalar_one()
+
+    def clear_login_failures(self, username: str) -> None:
+        with self.engine.begin() as c:
+            c.execute(login_failures.delete().where(login_failures.c.username == username))
+
+    # ── Cross-replica mutual exclusion ──
+    @contextmanager
+    def exclusive(self, name: str) -> Iterator[None]:
+        if self.engine.dialect.name != "postgresql":
+            with super().exclusive(name):
+                yield
+            return
+        # A session-level advisory lock on its own connection: it is not part of any
+        # transaction, so the block can commit (and even reset the store) while holding it.
+        with self.engine.connect() as c:
+            c.execute(sa.text("SELECT pg_advisory_lock(hashtext(:n))"), {"n": "twyn:" + name})
+            c.commit()
+            try:
+                yield
+            finally:
+                c.execute(sa.text("SELECT pg_advisory_unlock(hashtext(:n))"), {"n": "twyn:" + name})
+                c.commit()
 
     # ── Locks ──
     def acquire_lock(self, key: str, owner: str, ttl_seconds: float) -> bool:
@@ -608,7 +689,13 @@ class SqlStore(BaseStore):
         names = [t.name for t in reversed(metadata.sorted_tables)]
         with self.engine.begin() as c:
             if self.engine.dialect.name == "postgresql":
-                guarded = ("audit_entries", "agent_boms")
+                partitions = c.execute(
+                    sa.text(
+                        "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+                        "WHERE i.inhparent = 'audit_entries'::regclass"
+                    )
+                ).scalars()
+                guarded = ("audit_entries", "agent_boms", *partitions)
                 for t in guarded:
                     c.execute(sa.text(f"ALTER TABLE {t} DISABLE TRIGGER {t}_no_truncate"))
                 c.execute(sa.text(f"TRUNCATE {', '.join(names)} RESTART IDENTITY"))

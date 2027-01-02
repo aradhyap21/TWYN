@@ -18,8 +18,10 @@ Rules both backends keep:
 
 from __future__ import annotations
 
+import threading
 from abc import ABC, abstractmethod
-from typing import Callable, Optional
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional
 
 from app.core.chain import digest, without
 from app.models.agent_bom import AgentBom
@@ -178,11 +180,71 @@ class BaseStore(ABC):
 
     @abstractmethod
     def add_audit_entry(self, entry: AuditEntry) -> None:
-        """Append one entry and set its hashes. ``AuditWriteError`` if it was not stored."""
+        """Append one entry to its tenant's chain and set its tenant and hashes.
+
+        ``AuditWriteError`` if it was not stored. Backends call ``assign_tenant`` first.
+        """
 
     @abstractmethod
     def audit_chain(self) -> list[AuditEntry]:
-        """Every audit entry in the order it was written, oldest first."""
+        """Every audit entry in the order it was written, oldest first (all tenants)."""
+
+    @abstractmethod
+    def audit_heads(self) -> dict[str, str]:
+        """The newest entry hash of each tenant's chain; the global chain is ``""``."""
+
+    def assign_tenant(self, entry: AuditEntry) -> None:
+        """Put ``entry`` in the chain of the cluster it is about, or the global chain.
+
+        An entry names its cluster directly (``after.cluster``), or through the incident,
+        proposal, dry-run, decision or promotion it is about or refers to. An entry that already
+        has a tenant keeps it; ``""`` asks for the global chain.
+        """
+        if entry.tenant is not None:
+            entry.tenant = entry.tenant or None
+            return
+        entry.tenant = self._cluster_of(entry)
+
+    def _cluster_of(self, entry: AuditEntry) -> Optional[str]:
+        refs: list[tuple[str, object]] = [(entry.entity_type.value, entry.entity_id)]
+        for doc in (entry.after, entry.before):
+            if not isinstance(doc, dict):
+                continue
+            if isinstance(doc.get("cluster"), str) and doc["cluster"]:
+                return doc["cluster"]
+            for key, kind in _REFERENCE_KEYS:
+                if isinstance(doc.get(key), str):
+                    refs.append((kind, doc[key]))
+        for kind, ref in refs:
+            try:
+                cluster = self._cluster_of_entity(kind, str(ref))
+            except Exception:  # a lookup that fails leaves the entry global, never unwritten
+                cluster = None
+            if cluster:
+                return cluster
+        return None
+
+    def _cluster_of_entity(self, kind: str, entity_id: str, depth: int = 0) -> Optional[str]:
+        if depth > 4:
+            return None
+        if kind == "incident":
+            incident = self.get_incident(entity_id)
+            return incident.cluster if incident else None
+        if kind == "proposal":
+            proposal = self.get_proposal(entity_id)
+            return self._cluster_of_entity("incident", proposal.incident_id) if proposal else None
+        if kind == "dry_run":
+            dry_run = self.get_dry_run(entity_id)
+            return self._cluster_of_entity("proposal", dry_run.proposal_id) if dry_run else None
+        if kind == "decision":
+            decision = self.get_decision(entity_id)
+            return self._cluster_of_entity("proposal", decision.proposal_id) if decision else None
+        if kind == "promotion":
+            promotion = self.get_promotion(entity_id)
+            if not promotion:
+                return None
+            return self._cluster_of_entity("decision", promotion.decision_id, depth + 1)
+        return None
 
     # ── Agent-BOM (append-only) ──
     @abstractmethod
@@ -292,6 +354,27 @@ class BaseStore(ABC):
         h = self.get_tfs_history(limit=1)
         return h[-1] if h else None
 
+    # ── Sign-in throttling (shared by every replica) ──
+    @abstractmethod
+    def record_login_failure(self, username: str, at: float) -> None: ...
+
+    @abstractmethod
+    def count_login_failures(self, username: str, since: float) -> int: ...
+
+    @abstractmethod
+    def clear_login_failures(self, username: str) -> None: ...
+
+    # ── Cross-replica mutual exclusion ──
+    @contextmanager
+    def exclusive(self, name: str) -> Iterator[None]:
+        """Hold ``name`` against every other replica for the length of the block.
+
+        Unlike ``acquire_lock`` it survives ``reset()`` and waits instead of failing. The default
+        only covers this process; the SQL store holds a Postgres advisory lock.
+        """
+        with _local_lock(name):
+            yield
+
     # ── Housekeeping ──
     @abstractmethod
     def counts(self) -> dict[str, int]: ...
@@ -302,6 +385,24 @@ class BaseStore(ABC):
 
     def ping(self) -> bool:
         return True
+
+
+# Keys in an entry's ``after`` or ``before`` that point at what it is about.
+_REFERENCE_KEYS = (
+    ("incidentId", "incident"),
+    ("proposalId", "proposal"),
+    ("dryRunResultId", "dry_run"),
+    ("decisionId", "decision"),
+    ("promotionId", "promotion"),
+)
+
+_local_locks: dict[str, threading.Lock] = {}
+_local_guard = threading.Lock()
+
+
+def _local_lock(name: str) -> threading.Lock:
+    with _local_guard:
+        return _local_locks.setdefault(name, threading.Lock())
 
 
 def in_window(value, since, until):
