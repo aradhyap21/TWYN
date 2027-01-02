@@ -58,7 +58,7 @@ def test_the_chaos_uses_a_service_the_other_runs_leave_alone():
 
 
 def test_the_twin_can_measure_cpu_in_ci():
-    assert "TWYN_CPU_QUERY" in env_file(INFRA / "kind/twin.env")
+    assert "TWYN_POD_CPU_QUERY" in env_file(INFRA / "kind/twin.env")
     for d in yaml.safe_load_all((INFRA / "k8s/workloads/order-gateway.yaml").read_text()):
         if d and d["kind"] == "Deployment":
             assert d["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"]

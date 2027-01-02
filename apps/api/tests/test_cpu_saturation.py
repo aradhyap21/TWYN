@@ -16,7 +16,7 @@ from tests.kube_fakes import FakeClients, FakeCluster, fix, kube_settings, templ
 from app.models.dry_run import DryRunOutcome  # isort: skip
 from app.services.promotion_watch import _problem
 from app.twin.contracts import HealthSnapshot
-from app.twin.kube import KubeDryRunner, cpu_cores, measure
+from app.twin.kube import KubeDryRunner, busiest_pod, cpu_cores, measure
 from app.twin.outcome import classify, health_delta, is_healthy, worst
 
 LIMITED = {"resources": {"limits": {"cpu": "200m", "memory": "128Mi"}}}
@@ -32,19 +32,29 @@ def pair(**container):
 
 
 class HotWhileReleased:
-    """podinfo --stress-cpu: the hot release uses its whole limit, the old one almost none."""
+    """podinfo --stress-cpu: the hot release uses its whole limit, the old one almost none.
+
+    A pod that has already gone keeps its last hot series for a while, as in Prometheus.
+    """
 
     def __init__(self, cluster):
         self.cluster = cluster
+        self.queries = []
 
     async def scalar(self, query, fmt):
-        if query != "cpu":
-            return None
-        return 0.2 if self.cluster.image("svc") == "app:hot" else 0.01
+        return None
+
+    async def vector(self, query):
+        self.queries.append(query)
+        cores = 0.2 if self.cluster.image("svc") == "app:hot" else 0.01
+        series = {f"app=svc,pod=svc-{i}": cores for i in range(3)}
+        return {**series, "app=svc,pod=svc-gone-hot": 0.2}
 
 
 def dry_run(prod, twin, proposal, prom):
-    runner = KubeDryRunner(kube_settings(cpu_query="cpu"), FakeClients(prod, twin), prom)
+    runner = KubeDryRunner(
+        kube_settings(cpu_query='rate(cpu{app="$deployment"}[40s])'), FakeClients(prod, twin), prom
+    )
     return asyncio.run(runner.run_dry_run(proposal, 0.9))
 
 
@@ -90,7 +100,7 @@ def test_saturation_is_measured_against_the_pods_cpu_limit():
     h, _ = asyncio.run(
         measure(
             FakeClients(prod, twin),
-            kube_settings(cpu_query="cpu"),
+            kube_settings(cpu_query='rate(cpu{app="$deployment"}[40s])'),
             "prod",
             HotWhileReleased(prod),
             "svc",
@@ -106,7 +116,7 @@ def test_without_a_cpu_limit_saturation_is_unknown():
     h, _ = asyncio.run(
         measure(
             FakeClients(prod, twin),
-            kube_settings(cpu_query="cpu"),
+            kube_settings(cpu_query='rate(cpu{app="$deployment"}[40s])'),
             "prod",
             HotWhileReleased(prod),
             "svc",
@@ -125,6 +135,21 @@ def test_rolling_back_a_cpu_hungry_release_is_confirmed_and_a_restart_is_not():
     assert right.outcome == DryRunOutcome.CONFIRMED_FIX
     assert right.health_delta["cpu_saturation"] == pytest.approx(-0.95)
     assert prod.image("svc") == "app:hot" and prod.writes == []
+
+
+def test_only_live_pods_count_towards_saturation():
+    series = {"app=svc,pod=a": 0.05, "app=svc,pod=gone": 0.2, "app=svc": 0.3, "pod=b": float("nan")}
+    assert busiest_pod(series, ["a", "b"]) == 0.05
+    assert busiest_pod(series, ["c"]) is None
+    assert busiest_pod({}, ["a"]) is None
+
+
+def test_the_cpu_query_is_filled_in_for_the_deployment():
+    prod, twin = pair(**LIMITED)
+    prom = HotWhileReleased(prod)
+    settings = kube_settings(cpu_query='rate(cpu{app="$deployment"}[40s])')
+    asyncio.run(measure(FakeClients(prod, twin), settings, "prod", prom, "svc", "production"))
+    assert prom.queries == ['rate(cpu{app="svc"}[40s])']
 
 
 def test_the_production_watcher_says_the_cpu_is_saturated():

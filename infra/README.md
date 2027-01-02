@@ -116,8 +116,9 @@ off), by the same definition of healthy as a dry-run:
 | healthy | unhealthy | `made_worse` |
 
 Healthy means all replicas ready, no crashes or restarts, errors at or below 2%, and, when
-`TWYN_CPU_QUERY` is set and every container has a CPU limit, the busiest pod below 90% of its
-CPU limit. A CPU-saturated service is throttled but keeps passing its probes, so without this
+`TWYN_POD_CPU_QUERY` is set and every container has a CPU limit, the busiest live pod below
+90% of its CPU limit. The query returns one series per pod, and pods that have already gone
+are ignored, so the last hot samples of a replaced release can't hide a working fix. A CPU-saturated service is throttled but keeps passing its probes, so without this
 the twin would call it healthy and could never confirm its fix.
 Kubernetes requires a completed rollout, the configured HTTP 200 JSON message and
 a probe time of at most 1,000 ms. When configured, p99 latency must also meet that

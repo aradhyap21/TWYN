@@ -82,7 +82,9 @@ def fix(mode: str, action: str) -> tuple[FixProposal, Incident]:
 
 async def main() -> None:
     assert provider.backend() == "kube", "set TWYN_TWIN_BACKEND=kube (source infra/kind/twin.env)"
-    check(bool(os.getenv("TWYN_CPU_QUERY")), "TWYN_CPU_QUERY is set, so CPU can be measured")
+    check(
+        bool(os.getenv("TWYN_POD_CPU_QUERY")), "TWYN_POD_CPU_QUERY is set, so CPU can be measured"
+    )
     # This script looks with your own access; Twyn acts with its own accounts.
     clients = KubeClients(
         {PROD: os.environ["TWYN_PROD_CONTEXT"], TWIN: os.environ["TWYN_TWIN_CONTEXT"]}

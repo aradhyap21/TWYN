@@ -29,7 +29,7 @@ from app.models.proposal import ActionType, FixProposal
 from app.twin import outcome as rules
 from app.twin.contracts import FidelityInputs, HealthSnapshot, ResponseContract, UnknownClusterError
 from app.twin.mutations import execute
-from app.twin.prometheus import PrometheusClient, cosine_similarity
+from app.twin.prometheus import PrometheusClient, cosine_similarity, fill
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,8 @@ class KubeSettings:
     twin_prometheus_url: Optional[str] = None
     error_rate_query: Optional[str] = None  # may use $deployment and $namespace
     latency_p99_query: Optional[str] = None
-    # CPU cores used by the deployment's busiest pod. Divided by the pod's CPU limit.
+    # CPU cores per pod: one series per pod, with a ``pod`` label. Only pods that are live
+    # right now count, so a pod that just terminated can't keep a fixed service looking hot.
     cpu_query: Optional[str] = None
     traffic_query: Optional[str] = None  # must return one series per service
     data_lag_query: Optional[str] = None
@@ -155,9 +156,9 @@ def _pod_status(pod: Any) -> tuple[str, bool, int]:
     return text, ready, restarts
 
 
-def deployment_health(
+def _deployment_state(
     apps: Any, core: Any, name: str, namespace: str
-) -> tuple[HealthSnapshot, Any]:
+) -> tuple[HealthSnapshot, Any, list[str]]:
     dep = apps.read_namespaced_deployment(name, namespace)
     pods = core.list_namespaced_pod(namespace, label_selector=_selector(dep)).items
     live = [p for p in pods if not p.metadata.deletion_timestamp]
@@ -172,6 +173,13 @@ def deployment_health(
         pod_count=len(live),
         crashing_pods=crashing,
     )
+    return snap, dep, [p.metadata.name for p in live]
+
+
+def deployment_health(
+    apps: Any, core: Any, name: str, namespace: str
+) -> tuple[HealthSnapshot, Any]:
+    snap, dep, _ = _deployment_state(apps, core, name, namespace)
     return snap, dep
 
 
@@ -197,6 +205,16 @@ def cpu_limit(dep: Any) -> Optional[float]:
     return total or None
 
 
+def busiest_pod(series: dict[str, float], live: list[str]) -> Optional[float]:
+    """The highest value among series whose ``pod`` label is a live pod, or None."""
+    wanted, values = set(live), []
+    for key, value in series.items():
+        labels = dict(part.split("=", 1) for part in key.split(",") if "=" in part)
+        if labels.get("pod") in wanted and math.isfinite(value) and value >= 0:
+            values.append(value)
+    return max(values, default=None)
+
+
 async def measure(
     clients: KubeClients,
     s: KubeSettings,
@@ -206,8 +224,8 @@ async def measure(
     ns: str,
 ) -> tuple[HealthSnapshot, Any]:
     """A deployment's health in one cluster, with that cluster's Prometheus when it has one."""
-    h, dep = await asyncio.to_thread(
-        deployment_health, clients.apps(cluster), clients.core(cluster), name, ns
+    h, dep, live = await asyncio.to_thread(
+        _deployment_state, clients.apps(cluster), clients.core(cluster), name, ns
     )
     if prom:
         fmt = {"deployment": name, "namespace": ns}
@@ -216,8 +234,8 @@ async def measure(
         h = dataclasses.replace(h, error_rate=err, latency_p99_ms=lat)
         limit = cpu_limit(dep) if s.cpu_query else None
         if limit:
-            used = await prom.scalar(s.cpu_query, fmt)
-            if used is not None and used >= 0:
+            used = busiest_pod(await prom.vector(fill(s.cpu_query, fmt)), live)
+            if used is not None:
                 h = dataclasses.replace(h, cpu_saturation=round(used / limit, 4))
     if s.response_contracts is not None:
         contract = s.response_contracts.get(name)
