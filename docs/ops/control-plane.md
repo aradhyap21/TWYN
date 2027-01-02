@@ -39,8 +39,8 @@ override and rollback. Before it changes anything it:
 
 1. Re-checks the decision. A system decision must point at the proposal's latest dry-run,
    that dry-run must have confirmed the fix, and the decision gate must still pass on that
-   evidence. A human decision (approval or override) is the human gate. A decision can
-   only be promoted once.
+   evidence. A human decision (approval or override) is the human gate, but an override to
+   production still needs a dry-run of the same fix. A decision can only be promoted once.
 2. Takes the deployment lock (`cluster/namespace/deployment`). A dry-run takes it when it
    starts and keeps it until the gate's promotion has finished, so two fixes can't change
    the same deployment at once. A busy deployment answers `409` and names the holder.

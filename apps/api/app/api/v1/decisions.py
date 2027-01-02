@@ -204,6 +204,12 @@ async def override_decision(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "This fix is in production; roll it back instead"
         )
+    if req.verdict == Verdict.AUTO_PROMOTED:
+        dry_run = store.get_dry_run(decision.dry_run_result_id)
+        if not dry_run or dry_run.proposal_id != decision.proposal_id:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "An override needs a dry-run of this fix; run one first"
+            )
     return await _decide(
         decision,
         req.verdict,

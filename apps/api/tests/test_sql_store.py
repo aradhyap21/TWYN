@@ -233,3 +233,14 @@ def test_the_tables_match_the_migrations(sql):
         assert {c["name"] for c in sa.inspect(sql.engine).get_columns(t.name)} == set(
             t.columns.keys()
         )
+
+
+@pytest.mark.parametrize("table", ["audit_entries", "agent_boms"])
+def test_the_history_cannot_be_truncated(sql, table):
+    if sql.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has no TRUNCATE")
+    sql.add_audit_entry(_entry("a1"))
+    with pytest.raises(sa.exc.DBAPIError, match="append-only: TRUNCATE"):
+        with sql.engine.begin() as c:
+            c.execute(sa.text(f"TRUNCATE {table}"))
+    assert sql.get_audit_entry("a1")
