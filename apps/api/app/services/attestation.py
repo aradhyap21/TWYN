@@ -178,6 +178,8 @@ def attest(
         {
             "auditHead": bom.audit_head,
             "recordHead": record_hash(bom),
+            # The end of every tenant's audit chain, so none can be cut short unnoticed
+            "auditHeads": store.audit_heads(),
             "anchoredAt": now_iso(),
         }
     )

@@ -1,0 +1,90 @@
+# The green slot of the Twyn API. The two slots are identical apart from their name and
+# TWYN_SLOT; the twyn-api Service sends traffic to one of them (infra/release/bluegreen.sh).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: twyn-api-green
+  namespace: twyn-system
+  labels: { app: twyn-api, slot: green }
+spec:
+  replicas: 0  # idle until the next release; bluegreen.sh scales it up
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: { app: twyn-api, slot: green }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels: { app: twyn-api, slot: green }
+    spec:
+      serviceAccountName: twyn-api
+      automountServiceAccountToken: false  # it reaches clusters only through the scoped kubeconfigs
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: twyn-api, slot: green }
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: twyn-api, slot: green }
+      containers:
+        - name: api
+          image: ghcr.io/aradhyap21/twyn-api:1.0.0  # bluegreen.sh sets the released digest
+          args: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --proxy-headers]
+          ports:
+            - { name: http, containerPort: 8000 }
+          envFrom:
+            - configMapRef: { name: twyn-api-config }
+            - secretRef: { name: twyn-api-secrets }
+          env:
+            - { name: TWYN_SLOT, value: green }
+            - name: TWYN_REPLICA_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          lifecycle:
+            # Leave the Service's endpoints before uvicorn stops taking requests.
+            preStop:
+              exec: { command: [sleep, "10"] }
+          resources:
+            requests: { cpu: 250m, memory: 384Mi }
+            limits: { memory: 768Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: kubeconfigs, mountPath: /etc/twyn/kube, readOnly: true }
+            - { name: attestation, mountPath: /etc/twyn/attestation, readOnly: true }
+            - { name: anchor, mountPath: /var/lib/twyn/anchor }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: kubeconfigs
+          secret: { secretName: twyn-kubeconfigs, defaultMode: 0400 }
+        - name: attestation
+          secret: { secretName: twyn-attestation, defaultMode: 0400 }
+        - name: anchor
+          persistentVolumeClaim: { claimName: twyn-anchor }
+        - name: tmp
+          emptyDir: {}

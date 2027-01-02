@@ -1,0 +1,8 @@
+{
+  "readP95Ms": 300,
+  "readP99Ms": 1000,
+  "writeP95Ms": 800,
+  "maxErrorRatePercent": 1.0,
+  "liveFeedP95Ms": 1000,
+  "maxLiveFeedMissPercent": 1.0
+}

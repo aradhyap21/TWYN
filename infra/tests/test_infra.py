@@ -326,7 +326,10 @@ def test_preloaded_images_are_the_ones_the_manifests_use():
     script = (INFRA / "kind/up.sh").read_text()
     preloaded = set(re.search(r"IMAGES=\((.*?)\)", script).group(1).split())
     used = {
-        c["image"] for d in of("Deployment") for c in d["spec"]["template"]["spec"]["containers"]
+        c["image"]
+        for d in of("Deployment")
+        if d["metadata"]["namespace"] != "twyn-system"  # Twyn itself is not deployed to kind
+        for c in d["spec"]["template"]["spec"]["containers"]
     }
     assert used <= preloaded
 

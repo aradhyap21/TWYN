@@ -1,0 +1,67 @@
+# Autoscaling for the live slot of the Twyn API, with KEDA (https://keda.sh, v2.12 or later).
+#
+# The API is also Twyn's worker: each replica runs dry-runs, diagnoses and post-promotion watches
+# that it claims from the database. So it scales on two signals, whichever asks for more:
+#   - backlog: incidents being diagnosed, dry-run or watched after a fix, read from Postgres;
+#   - CPU, for dashboard and live-feed traffic.
+# Never below 2 replicas, so one pod or node can fail without an outage.
+#
+# bluegreen.sh moves scaleTargetRef to the new slot at the switch.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: twyn-api
+  namespace: twyn-system
+  labels: { app: twyn-api }
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: twyn-api-blue
+  minReplicaCount: 2
+  maxReplicaCount: 10
+  pollingInterval: 15
+  cooldownPeriod: 300
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - { type: Pods, value: 2, periodSeconds: 30 }
+        scaleDown:
+          # Slow down: a replica that goes away mid dry-run leaves it to expire and be re-run.
+          stabilizationWindowSeconds: 300
+          policies:
+            - { type: Pods, value: 1, periodSeconds: 120 }
+  triggers:
+    - type: postgresql
+      name: backlog
+      metadata:
+        # One replica per 4 incidents in flight.
+        targetQueryValue: "4"
+        activationTargetQueryValue: "0"
+        query: >-
+          SELECT count(*) FROM incidents
+          WHERE status IN ('diagnosing', 'proposal_ready', 'dry_running', 'promoted')
+      authenticationRef:
+        name: twyn-api-database
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: "70"
+---
+# KEDA reads the backlog with a read-only database role of its own, not the API's.
+# Create twyn-keda-db with key `connection`, e.g.
+#   postgresql://twyn_keda:...@db:5432/twyn?sslmode=require
+# and GRANT SELECT ON incidents TO twyn_keda (nothing else).
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: twyn-api-database
+  namespace: twyn-system
+spec:
+  secretTargetRef:
+    - parameter: connection
+      name: twyn-keda-db
+      key: connection

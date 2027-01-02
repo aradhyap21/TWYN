@@ -174,6 +174,114 @@ Each step is broadcast as `diagnosis.step` and appears live on the incident page
 proposal moves the incident to `proposal_ready`. Policy can only make a proposal less
 twinnable: an action type in `nonTwinnableActionTypes` is never twinnable.
 
+## Running several replicas
+
+Any number of API replicas can share one Postgres and one Redis. The two-replica test
+(`apps/api/tests/test_replicas.py`, run in CI on Postgres and Redis) starts two real API
+processes together on an empty database and checks what must hold across them:
+
+- **Startup.** Migrations take a Postgres advisory lock, and demo seeding takes the `seed`
+  lock (`store.exclusive`), so replicas starting together migrate and seed once.
+- **Sessions and the live feed.** A token from one replica works on all of them, logout on one
+  ends it on all of them, and a WebSocket on one receives events caused through another.
+- **Failed sign-ins** are counted in the database (`login_failures`), so the limit of 10 in
+  15 minutes holds however many replicas the guesses are spread over.
+- **Work that must happen once.** Dry-runs, diagnoses, post-promotion watches and SLA pages each
+  take an expiring claim in the store, so whichever replica gets there first does it. The
+  periodic TFS sampler and the demo simulator run on one replica only: the leader, which holds
+  the `leader:simulator` lease and renews it on every tick (`app/core/replica.py`). If it stops,
+  another replica takes over within 45 seconds; a clean shutdown hands the lease over at once.
+
+Each reply carries `X-Twyn-Replica` (the pod name on Kubernetes, or `TWYN_REPLICA_ID`), and
+`/readyz` names the replica and its blue/green slot.
+
+`infra/tests/e2e_control_plane.py` follows one alert through two replicas (agent, dry-run in the
+simulated twin, decision, promotion, the live feed on the other replica, and `twyn-verify` on the
+result). CI runs it on every pull request.
+
+To try it locally, three replicas behind nginx:
+`docker compose -f docker-compose.yml -f docker-compose.replicas.yml up --build`.
+
+## Load testing
+
+`benchmarks/load/loadtest.py` puts dashboard users, alert traffic and live-feed clients on the
+API at once, and checks the result against `benchmarks/load/slo.json`:
+
+```bash
+python benchmarks/load/loadtest.py --profile smoke       # 5 users, 15 s: a quick trial
+python benchmarks/load/loadtest.py --profile standard --out benchmarks/results/load.json
+python benchmarks/load/loadtest.py --base-url http://a:8000,http://b:8000 --users 100 --duration 300
+```
+
+| Profile | Users | Live-feed clients | Alerts/s | Seconds |
+|---|---|---|---|---|
+| `smoke` | 5 | 2 | 0.5 | 15 |
+| `standard` | 50 | 20 | 2 | 120 |
+| `stress` | 200 | 100 | 10 | 300 |
+
+Each user signs in once and then loops over the dashboard's reads (incidents, approvals,
+audit log, twin status, metrics) with about a second between requests. Alerts open incidents
+with the agent token (`--agent-token`, or an admin session without one), which exercises the
+write path: intake locks, audit entries and events. Each live-feed client connects to a
+different replica from the one an alert went to, and times how long the new incident takes to
+reach it through Redis.
+
+The report gives p50, p95 and p99 per endpoint, reads and writes, the error rate, requests per
+second, live-feed delivery and how requests were spread over replicas. It exits 1 if a target is
+missed and 2 if it could not run. The targets in `slo.json` are Twyn's own (the PRD only asks for
+"bounded latency"): reads p95 under 300 ms and p99 under 1 s, opening an incident p95 under
+800 ms, fewer than 1% errors, and live-feed delivery p95 under 1 s with under 1% missed.
+
+CI runs the `smoke` profile against two replicas on every pull request. The `standard` and
+`stress` profiles are for a deployed environment.
+
+## Autoscaling (KEDA)
+
+On Kubernetes the live slot of the API scales with KEDA between 2 and 10 replicas
+(`infra/k8s/control-plane/keda.yaml`), on whichever of two signals asks for more:
+
+- **Backlog:** one replica per 4 incidents being diagnosed, dry-run or watched after a fix,
+  read from Postgres with a read-only role (`twyn_keda`, `SELECT` on `incidents` only).
+- **CPU** above 70%, for dashboard and live-feed traffic.
+
+It scales up by at most 2 pods every 30 seconds, and down by 1 pod every 2 minutes after 5 quiet
+minutes, because a replica that goes away mid dry-run leaves that job to expire and be run again.
+
+## Blue/green releases
+
+The API runs as two Deployments, `twyn-api-blue` and `twyn-api-green`. The `twyn-api` Service
+points at the live one and `twyn-api-preview` at the other. `infra/release/bluegreen.sh`
+releases a new image to the idle slot, runs the migrations once, checks the slot answers as
+itself, then moves the KEDA ScaledObject and the Service to it. The old slot keeps running for
+`TWYN_RELEASE_BAKE_SECONDS` (120) in case the new one has to be abandoned, then goes to zero.
+`bluegreen.sh <context> --switch-back` returns to it later. Setup and the failure rules are in
+[infra/k8s/control-plane/README.md](../../infra/k8s/control-plane/README.md).
+
+Both slots share the database during the switch, so a migration must work with the release
+before it: add tables and columns in one release, and drop what the old one used in the next.
+
+## The audit log is partitioned by tenant
+
+A tenant is a cluster. Each audit entry is in one tenant's hash chain (`tenant` in the entry),
+or in the global chain if it is about users or policy. The store works out the tenant when it
+writes the entry: from `after.cluster`, or from the incident, proposal, dry-run, decision or
+promotion the entry is about or points at. Each chain starts from the all-zero hash.
+
+- **Writes don't queue behind each other.** Appending takes a lock per tenant, not one for the
+  whole log, so replicas writing for different clusters never wait on each other.
+- **On Postgres the table is hash-partitioned by tenant** into 8 partitions (migration 0006).
+  A cluster's entries are all in one partition. Every partition refuses `UPDATE`, `DELETE` and
+  `TRUNCATE`, like the parent.
+- **Nothing already written changed.** Entries from before 0006 became the start of the global
+  chain with the same hashes, so Agent-BOMs and anchors that point at them still check out. A
+  global entry is hashed exactly as before: it has no `tenant` field at all.
+- **`twyn-verify` checks each chain on its own.** Every anchor written since 0006 also records
+  the head of every tenant's chain (`auditHeads`), so cutting the end off any one of them shows,
+  not only the chain of the promotion that wrote the anchor.
+
+Going back past 0006 (`alembic downgrade 0005`) joins the chains into one again, which gives the
+entries written since then new hashes: take a backup first.
+
 ## Known limits
 
 - The SQL store uses synchronous SQLAlchemy calls inside async handlers. That is fine at
@@ -182,7 +290,9 @@ twinnable: an action type in `nonTwinnableActionTypes` is never twinnable.
   the incident goes back to `proposal_ready` once the deployment lock expires
   (`TWYN_DEPLOYMENT_LOCK_SECONDS`): the API checks at startup and on every SLA-worker
   tick, and writes `dry_run.abandoned` to the audit log. Someone then runs it again.
-- Failed sign-ins are throttled per API replica (10 per username in 15 minutes), not across replicas.
+- The anchor file must be on a volume every replica can append to (ReadWriteMany on
+  Kubernetes). Appends from two replicas at the same instant are separate lines but can land in
+  either order; `twyn-verify` does not depend on the order of anchor lines.
 
 ## Checking the log
 

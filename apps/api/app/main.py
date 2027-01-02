@@ -10,7 +10,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from agent import worker
@@ -20,6 +20,7 @@ from app.api.v1.router import api_router
 from app.api.ws import manager as ws_manager
 from app.core.config import check_production_settings, settings
 from app.core.events import event_bus
+from app.core.replica import REPLICA_ID
 from app.db.seed import seed_if_empty
 from app.db.store import init_store, store
 from app.services import attestation, promotion, remediation
@@ -39,7 +40,7 @@ logger = logging.getLogger("twyn")
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application startup and shutdown orchestration."""
-    logger.info("Initializing Twyn Control Plane...")
+    logger.info("Initializing Twyn Control Plane (replica %s)...", REPLICA_ID)
 
     check_production_settings()
     mode = worker.mode_for(settings.is_production, settings.RUN_SIMULATOR)
@@ -113,6 +114,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def name_the_replica(request: Request, call_next):
+    """Say which copy answered, so load tests and operators can see requests being spread."""
+    response = await call_next(request)
+    response.headers["X-Twyn-Replica"] = REPLICA_ID
+    return response
 
 
 # Root metadata

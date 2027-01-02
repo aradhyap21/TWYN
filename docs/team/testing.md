@@ -72,4 +72,5 @@ Don't rewrite history or turn the check off to get past a made-up value.
 - `oom` and `cpu` faults on real clusters (step 4 of the platform plan).
 - A twin whose Prometheus is down looks the same as one with no errors, because the error-rate
   query returns nothing in both cases. Dry-runs then judge health from the pods alone.
-- Load, and several API replicas running at once (locks are tested with racing threads).
+- The `standard` and `stress` load profiles run only against a deployed environment; CI runs
+  the `smoke` profile on two local replicas (see docs/ops/control-plane.md#load-testing).

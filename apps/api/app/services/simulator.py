@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timezone
 
 from app.core.events import event_bus
+from app.core.replica import is_leader, resign
 from app.db.store import store
 from app.models.incident import (
     Diagnosis,
@@ -24,6 +25,9 @@ from app.services.trust_scorer import compute_tfs
 from app.twin.provider import get_fidelity_source
 
 logger = logging.getLogger(__name__)
+
+LEASE = "simulator"
+LEASE_SECONDS = 45.0  # three ticks: a stopped leader is replaced within 45 seconds
 
 
 class LifecycleSimulator:
@@ -43,6 +47,7 @@ class LifecycleSimulator:
         if self._task:
             self._task.cancel()
             self._task = None
+            resign(LEASE)
         logger.info("Twyn Lifecycle Simulator stopped.")
 
     async def _run_loop(self, demo: bool, sample: bool) -> None:
@@ -52,6 +57,10 @@ class LifecycleSimulator:
 
         while self._running:
             try:
+                # One replica runs these loops; the others stand by and take over if it stops.
+                if not is_leader(LEASE, ttl_seconds=LEASE_SECONDS):
+                    await asyncio.sleep(15)
+                    continue
                 iteration += 1
                 now_iso = datetime.now(timezone.utc).isoformat()
 

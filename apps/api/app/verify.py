@@ -79,19 +79,23 @@ def verify(
     audit = [e if isinstance(e, dict) else {} for e in bundle["auditLog"]]
     records = [r if isinstance(r, dict) else {} for r in bundle["agentBoms"]]
 
-    # 1. The audit log: every entry unchanged, and following the one before it.
-    prev, by_hash = GENESIS, {}
+    # 1. The audit log: every entry unchanged, and following the one before it in its tenant's
+    # chain (one chain per cluster; entries without a tenant form the global chain).
+    heads: dict[str, str] = {}
+    by_hash: dict[str, dict[str, Any]] = {}
     for i, e in enumerate(audit, 1):
         name = f"audit entry {i} ({e.get('id')})"
+        tenant = str(e.get("tenant") or "")
         if digest(without(e, "entryHash")) != e.get("entryHash"):
             found.append(f"{name}: its content does not match its hash")
-        if e.get("prevHash") != prev:
-            found.append(f"{name}: does not follow the entry before it")
-        prev = str(e.get("entryHash"))
-        by_hash[prev] = e
+        if e.get("prevHash") != heads.get(tenant, GENESIS):
+            where = f"in {tenant}'s chain" if tenant else "in the global chain"
+            found.append(f"{name}: does not follow the entry before it {where}")
+        heads[tenant] = str(e.get("entryHash"))
+        by_hash[heads[tenant]] = e
 
     # 2. The records: signed by Twyn, in order, and each about the promotion it names.
-    prev, heads = GENESIS, set()
+    prev, record_heads = GENESIS, set()
     for i, r in enumerate(records, 1):
         name = f"record {i} ({r.get('id')})"
         if not _signed_by(key, r):
@@ -99,7 +103,7 @@ def verify(
         if r.get("prevRecordHash") != prev:
             found.append(f"{name}: does not follow the record before it")
         prev = digest(r)
-        heads.add(prev)
+        record_heads.add(prev)
         start = by_hash.get(str(r.get("auditHead")), {})
         about = (start.get("action"), start.get("entityId"), _after(start).get("decisionId"))
         if about != ("promotion.started", r.get("promotionId"), r.get("decisionId")):
@@ -108,15 +112,21 @@ def verify(
     # 3. Nothing the audit log says was attested is missing.
     for e in audit:
         want = _after(e).get("agentBomHash")
-        if want and want not in heads:
+        if want and want not in record_heads:
             found.append(f"audit entry {e.get('id')}: {e.get('entityId')} has no record")
 
-    # 4. Both logs still reach everything that was anchored outside the database.
+    # 4. Both logs still reach everything that was anchored outside the database, including
+    # the head of every tenant's chain at that moment (anchors written since partitioning).
     for p in anchors:
         if p["auditHead"] not in by_hash:
             found.append(f"anchor {p.get('anchoredAt')}: its audit entry is gone")
-        if p["recordHead"] not in heads:
+        if p["recordHead"] not in record_heads:
             found.append(f"anchor {p.get('anchoredAt')}: its record is gone")
+        tenant_heads = p.get("auditHeads")
+        for tenant, head in (tenant_heads.items() if isinstance(tenant_heads, dict) else ()):
+            if head not in by_hash:
+                chain = f"{tenant}'s chain" if tenant else "the global chain"
+                found.append(f"anchor {p.get('anchoredAt')}: the end of {chain} is gone")
     return found
 
 
