@@ -23,6 +23,7 @@ from app.core.config import settings
 from app.db.store import store
 from app.models.agent_bom import AgentBom
 from app.models.audit import AuditEntry
+from app.models.auth import User
 from app.models.decision import Decision
 from app.models.promotion import Promotion
 from app.models.proposal import FixProposal
@@ -30,11 +31,52 @@ from app.services.audit import now_iso
 
 logger = logging.getLogger(__name__)
 
-# What proposes fixes today is ``services/simulator.py``: a script, with no model and no tools.
-# The real agent (E1) replaces these three values.
+# Demo fixes come from ``services/simulator.py`` and the seed data: a script, no model, no tools.
 AGENT: dict[str, Any] = {"name": "twyn-simulator", "version": "1.0.0", "simulated": True}
 MODEL: Optional[str] = None
 TOOL_PERMISSIONS: list[str] = []
+
+# What ``twyn_tools`` gives the agent. The fix tools only describe a change, they don't make one.
+AGENT_TOOLS = [
+    "patch_config",
+    "query_error_rate",
+    "read_events",
+    "read_logs",
+    "read_pods",
+    "restart_pod",
+    "rollback_deployment",
+    "scale",
+]
+
+
+# ── Who proposed the fix ──
+
+
+def _identity(agent: dict[str, Any], model: Optional[str] = None, tools: Any = ()) -> dict:
+    return {"agent": agent, "model": model, "toolPermissions": list(tools)}
+
+
+def describe_proposer(user: Optional[User]) -> dict[str, Any]:
+    """Written into the chained ``proposal.created`` entry when a fix is submitted."""
+    if user:
+        return _identity({"name": "operator", "userId": user.id, "simulated": False})
+    mode = os.getenv("TWYN_AGENT_MODE")
+    if mode in ("ollama", "fixture"):
+        agent = {"name": "twyn-agent", "version": "1.0.0", "simulated": mode == "fixture"}
+        model = os.getenv("TWYN_AGENT_MODEL", "qwen3:1.7b") if mode == "ollama" else None
+        return _identity(agent, model, AGENT_TOOLS)
+    # It held the agent token, but runs elsewhere: we can't say which model or tools it has.
+    return _identity({"name": "external-agent", "identified": False})
+
+
+def proposer_of(proposal_id: str) -> dict[str, Any]:
+    # ponytail: reads every proposal entry; give the store a lookup if there are thousands
+    for entry in store.all_audit_entries("proposal"):
+        if entry.entity_id == proposal_id and entry.action == "proposal.created":
+            return (entry.after or {}).get("proposer") or _identity({"name": "unknown"})
+    if os.getenv("TWYN_TWIN_BACKEND", "fake").lower() == "kube":
+        return _identity({"name": "unknown"})  # the simulator never runs there
+    return _identity(AGENT, MODEL, TOOL_PERMISSIONS)
 
 
 # ── Signing ──
@@ -106,15 +148,14 @@ def attest(
     """Sign, store and anchor the Agent-BOM of a promotion that is about to be applied."""
     dry_run = store.get_dry_run(decision.dry_run_result_id)
     body = decision.model_dump(by_alias=True, mode="json")
+    proposer = proposer_of(proposal.id)
 
     def make(prev: str) -> AgentBom:
         bom = AgentBom(
             id=f"bom-{uuid.uuid4().hex[:12]}",
             decisionId=decision.id,
             promotionId=promo.id,
-            agent=AGENT,
-            model=MODEL,
-            toolPermissions=TOOL_PERMISSIONS,
+            **proposer,
             change={
                 "proposalId": proposal.id,
                 "incidentId": proposal.incident_id,
