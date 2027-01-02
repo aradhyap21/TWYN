@@ -210,7 +210,9 @@ def test_tc20_concurrent_appends_keep_one_chain():
     [t.start() for t in threads], [t.join() for t in threads]
     chain = log(0)
     assert len(chain) == before + 50 and broken_at(chain) == set()
-    assert len({e["prevHash"] for e in chain}) == len(chain)
+    # No two entries of one tenant's chain follow the same entry
+    links = {(e.get("tenant", ""), e["prevHash"]) for e in chain}
+    assert len(links) == len(chain)
 
 
 def test_tc21_any_role_can_download_and_check_the_log(keys, applier):

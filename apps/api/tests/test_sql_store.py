@@ -244,3 +244,119 @@ def test_the_history_cannot_be_truncated(sql, table):
         with sql.engine.begin() as c:
             c.execute(sa.text(f"TRUNCATE {table}"))
     assert sql.get_audit_entry("a1")
+
+
+# ── Tenant partitions (migration 0006) ──
+
+
+def _tenant_entry(i: str, tenant: str) -> AuditEntry:
+    e = _entry(i)
+    e.tenant = tenant
+    return e
+
+
+def _chains(sql) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for e in _docs(sql.audit_chain()):
+        out.setdefault(e.get("tenant", ""), []).append(e)
+    return out
+
+
+def _assert_each_chain_whole(sql) -> None:
+    for tenant, chain in _chains(sql).items():
+        prev = GENESIS
+        for e in chain:
+            assert e["prevHash"] == prev, f"{tenant}'s chain is broken at {e['id']}"
+            prev = e["entryHash"]
+            assert digest(without(e, "entryHash")) == prev
+
+
+def test_each_tenant_has_a_chain_of_its_own(sql):
+    sql.add_audit_entry(_tenant_entry("a1", "c1"))
+    sql.add_audit_entry(_entry("g1"))  # global
+    sql.add_audit_entry(_tenant_entry("a2", "c2"))
+    sql.add_audit_entry(_tenant_entry("a3", "c1"))
+    chains = _chains(sql)
+    assert {t: [e["id"] for e in c] for t, c in chains.items()} == {
+        "c1": ["a1", "a3"], "": ["g1"], "c2": ["a2"]
+    }
+    assert [e.id for e in sql.audit_chain()] == ["a1", "g1", "a2", "a3"], "still in written order"
+    assert sql.audit_heads() == {t: c[-1]["entryHash"] for t, c in chains.items()}
+    _assert_each_chain_whole(sql)
+    with pytest.raises(AuditWriteError):
+        sql.add_audit_entry(_tenant_entry("a1", "c2"))  # ids stay unique across tenants
+
+
+def test_replicas_writing_for_many_tenants_keep_every_chain_whole(sql):
+    replicas = [SqlStore(sql.url) for _ in range(4)]
+    errors = []
+
+    def work(n, s):
+        try:
+            for i in range(10):
+                s.add_audit_entry(_tenant_entry(f"a-{n}-{i}", f"c{(n + i) % 3}"))
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=work, args=a) for a in enumerate(replicas)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    [s.engine.dispose() for s in replicas]
+    assert errors == []
+    assert sum(len(c) for c in _chains(sql).values()) == 40
+    _assert_each_chain_whole(sql)
+
+
+def test_partitioning_keeps_the_entries_already_there_exactly(sql):
+    for n in range(3):
+        sql.add_audit_entry(_entry(f"old{n}"))
+    _migrate(sql, "0005", "downgrade")
+    before = _docs(sql.audit_chain())
+    assert all("tenant" not in e for e in before)
+    _migrate(sql, "head", "upgrade")
+    assert _docs(sql.audit_chain()) == before, "same entries, same hashes"
+    sql.add_audit_entry(_entry("new-global"))
+    sql.add_audit_entry(_tenant_entry("new-c1", "c1"))
+    assert sql.get_audit_entry("new-global").prev_hash == before[-1]["entryHash"]
+    assert sql.get_audit_entry("new-c1").prev_hash == GENESIS
+    _assert_each_chain_whole(sql)
+    # Going back joins the chains into one again
+    _migrate(sql, "0005", "downgrade")
+    _migrate(sql, "head", "upgrade")
+    assert [e["id"] for e in _docs(sql.audit_chain())][:4] == ["old0", "old1", "old2", "new-global"]
+    _assert_each_chain_whole(sql)
+
+
+def test_the_postgres_audit_log_is_hash_partitioned_by_tenant(sql):
+    if sql.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has no partitions")
+    for t in ("c1", "c2", "c3"):
+        sql.add_audit_entry(_tenant_entry(f"a-{t}", t))
+    with sql.engine.connect() as c:
+        strategy = c.execute(
+            sa.text(
+                "SELECT partstrat FROM pg_partitioned_table "
+                "WHERE partrelid = 'audit_entries'::regclass"
+            )
+        ).scalar_one()
+        partitions = c.execute(
+            sa.text(
+                "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+                "WHERE i.inhparent = 'audit_entries'::regclass ORDER BY 1"
+            )
+        ).scalars().all()
+        placed = c.execute(
+            sa.text("SELECT tenant, count(DISTINCT tableoid) FROM audit_entries GROUP BY tenant")
+        ).all()
+        holder = c.execute(
+            sa.text("SELECT tableoid::regclass::text FROM audit_entries WHERE id = 'a-c1'")
+        ).scalar_one()
+    assert strategy == "h" and len(partitions) == 8
+    assert all(n == 1 for _, n in placed), "a tenant's entries are in one partition"
+    for p in partitions[:2]:
+        with pytest.raises(sa.exc.DBAPIError, match="append-only: TRUNCATE"):
+            with sql.engine.begin() as c:
+                c.execute(sa.text(f"TRUNCATE {p}"))
+    for statement in ("UPDATE audit_entries SET entity_id = 'x'", f"DELETE FROM {holder}"):
+        with pytest.raises(sa.exc.DBAPIError, match="append-only"):
+            with sql.engine.begin() as c:
+                c.execute(sa.text(statement))

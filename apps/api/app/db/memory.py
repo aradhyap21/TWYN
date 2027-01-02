@@ -35,6 +35,7 @@ class MemoryStore(BaseStore):
         self.promotions: dict[str, Promotion] = {}
         self._audit: list[AuditEntry] = []
         self._audit_ids: set[str] = set()
+        self._audit_heads: dict[str, str] = {}
         self._boms: list[AgentBom] = []
         self.tfs_history: list[TwinFidelitySnapshot] = []
         self.users: dict[str, User] = {}
@@ -44,6 +45,7 @@ class MemoryStore(BaseStore):
         self._valid_after: dict[str, float] = {}
         self._revoked: dict[str, float] = {}
         self._locks: dict[str, tuple[str, float]] = {}
+        self._login_failures: dict[str, list[float]] = {}
         self._paged: set[str] = set()
         self.policy: Optional[Policy] = None
         self.policy_history: list[PolicyVersion] = []
@@ -134,15 +136,22 @@ class MemoryStore(BaseStore):
         return None
 
     def add_audit_entry(self, entry: AuditEntry) -> None:
+        self.assign_tenant(entry)
+        tenant = entry.tenant or ""
         with self._mutex:
             if entry.id in self._audit_ids:
                 raise AuditWriteError(f"Audit entry {entry.id} already exists")
-            link_entry(entry, self._audit[-1].entry_hash if self._audit else GENESIS)
+            link_entry(entry, self._audit_heads.get(tenant, GENESIS))
             self._audit.append(self._copy(entry))
             self._audit_ids.add(entry.id)
+            self._audit_heads[tenant] = entry.entry_hash
 
     def audit_chain(self) -> list[AuditEntry]:
         return [self._copy(a) for a in self._audit]
+
+    def audit_heads(self) -> dict[str, str]:
+        with self._mutex:
+            return dict(self._audit_heads)
 
     # ── Agent-BOM ──
     def append_agent_bom(self, make: Callable[[str], AgentBom]) -> AgentBom:
@@ -210,6 +219,21 @@ class MemoryStore(BaseStore):
 
     def is_token_revoked(self, jti: str) -> bool:
         return jti in self._revoked
+
+    # ── Sign-in throttling ──
+    def record_login_failure(self, username: str, at: float) -> None:
+        with self._mutex:
+            self._login_failures.setdefault(username, []).append(at)
+
+    def count_login_failures(self, username: str, since: float) -> int:
+        with self._mutex:
+            recent = [t for t in self._login_failures.get(username, []) if t >= since]
+            self._login_failures[username] = recent
+            return len(recent)
+
+    def clear_login_failures(self, username: str) -> None:
+        with self._mutex:
+            self._login_failures.pop(username, None)
 
     # ── Locks ──
     def acquire_lock(self, key: str, owner: str, ttl_seconds: float) -> bool:

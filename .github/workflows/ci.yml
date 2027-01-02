@@ -104,6 +104,58 @@ jobs:
           name: playwright-report
           path: apps/web/playwright-report
 
+  replicas-load-smoke:
+    name: Two API replicas under a smoke load
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: twyn
+          POSTGRES_DB: twyn
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U twyn" --health-interval 2s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    env:
+      TWYN_DATABASE_URL: postgresql://twyn@localhost:5432/twyn
+      TWYN_REDIS_URL: redis://localhost:6379/0
+      TWYN_AGENT_TOKEN: ci-load-token
+      TWYN_RUN_SIMULATOR: "false"
+      TWYN_LOG_LEVEL: warning
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install API
+        run: cd apps/api && pip install -e ".[dev]"
+      - name: Start two replicas on one database and one Redis
+        run: |
+          cd apps/api
+          TWYN_REPLICA_ID=a nohup uvicorn app.main:app --port 8101 > ../../replica-a.log 2>&1 &
+          TWYN_REPLICA_ID=b nohup uvicorn app.main:app --port 8102 > ../../replica-b.log 2>&1 &
+          for port in 8101 8102; do
+            for _ in $(seq 60); do curl -fs "localhost:$port/readyz" && break; sleep 1; done
+          done
+      - name: Smoke load across both (15 s, 5 users, 2 live-feed clients)
+        run: |
+          python benchmarks/load/loadtest.py --profile smoke \
+            --base-url http://127.0.0.1:8101,http://127.0.0.1:8102 \
+            --agent-token "$TWYN_AGENT_TOKEN" --out load-smoke.json
+      - name: Upload the report and replica logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-smoke
+          path: |
+            load-smoke.json
+            replica-*.log
+
   twin-e2e:
     name: Digital twin end to end (kind)
     runs-on: ubuntu-latest

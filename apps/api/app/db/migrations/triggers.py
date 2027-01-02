@@ -54,3 +54,15 @@ $$ LANGUAGE plpgsql;
             ),
         ]
     return [s.replace("audit_entries", table) for s in (SQLITE_NO_UPDATE, SQLITE_NO_DELETE)]
+
+
+def partition_no_truncate(partitions: list[str]) -> list[str]:
+    """TRUNCATE refused on each partition of the audit log, which can be truncated alone."""
+    return [
+        f"""
+CREATE TRIGGER {p}_no_truncate
+BEFORE TRUNCATE ON {p}
+FOR EACH STATEMENT EXECUTE FUNCTION twyn_audit_append_only();
+"""
+        for p in partitions
+    ]
