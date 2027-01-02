@@ -65,17 +65,6 @@ async def dispatch(client, incident_id: str, model):
                 cluster=inc.cluster,
                 namespace=os.getenv("TWYN_WORKLOAD_NAMESPACE", "production"),
             )
-            if backend() == "kube":
-                from twyn_tools.sources import cpu_cores
-
-                cpu = await cpu_cores(target)
-                if (cpu or 0) >= float(os.getenv("TWYN_CPU_ALERT_CORES", "0.18")):
-                    await report(
-                        STOP,
-                        f"CPU saturation at {cpu:.3f} cores per busiest pod",
-                        "Review demand, limits and recent releases before changing capacity.",
-                    )
-                    return
             proposal = await diagnose(target, model, report=report)
         except Exception as exc:
             # No raw model output, log text or provider credentials in exceptions on the feed.

@@ -38,11 +38,15 @@ TOOL_PERMISSIONS: list[str] = []
 
 # What ``twyn_tools`` gives the agent. The fix tools only describe a change, they don't make one.
 AGENT_TOOLS = [
+    "custom_script",
     "patch_config",
+    "query_cpu",
     "query_error_rate",
+    "query_latency",
     "read_events",
     "read_logs",
     "read_pods",
+    "read_rollout",
     "restart_pod",
     "rollback_deployment",
     "scale",
@@ -62,7 +66,11 @@ def describe_proposer(user: Optional[User]) -> dict[str, Any]:
         return _identity({"name": "operator", "userId": user.id, "simulated": False})
     mode = os.getenv("TWYN_AGENT_MODE")
     if mode in ("ollama", "fixture"):
+        from agent.graph import provenance
+
         agent = {"name": "twyn-agent", "version": "1.0.0", "simulated": mode == "fixture"}
+        # Which prompt or rules, and which model build: what the agent really ran with.
+        agent.update(provenance(mode))
         model = os.getenv("TWYN_AGENT_MODEL", "qwen3:1.7b") if mode == "ollama" else None
         return _identity(agent, model, AGENT_TOOLS)
     # It held the agent token, but runs elsewhere: we can't say which model or tools it has.

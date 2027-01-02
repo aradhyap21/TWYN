@@ -222,3 +222,60 @@ jobs:
           for c in kind-twyn-prod kind-twyn-twin; do
             echo "== $c"; kubectl --context $c get pods -A -o wide; kubectl --context $c -n production get events --sort-by=.lastTimestamp | tail -30
           done
+
+  agent-e2e:
+    # The agent itself on real clusters: the intake sees each fault, the agent diagnoses it
+    # and proposes a fix, the real twin and gate decide, and production recovery is timed.
+    # Only the model runs here: the rule-based adapter is refused outside the fake twin.
+    name: Agent end to end (kind, ${{ matrix.model }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        model: [ollama]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install kind and kubectl
+        run: |
+          curl -sSLo kind https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64
+          sudo install kind /usr/local/bin/kind
+          curl -sSLo kubectl "https://dl.k8s.io/release/$(curl -sSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+          sudo install kubectl /usr/local/bin/kubectl
+      - name: Install Ollama and the agent's model
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          # The installer's service may not be up yet (or at all without systemd): start one.
+          if ! curl -sf http://127.0.0.1:11434/api/version >/dev/null; then
+            nohup ollama serve >"$RUNNER_TEMP/ollama.log" 2>&1 &
+          fi
+          for _ in $(seq 60); do
+            curl -sf http://127.0.0.1:11434/api/version >/dev/null && break
+            sleep 1
+          done
+          ollama pull qwen3:1.7b
+      - name: Bring up production and twin clusters
+        run: infra/kind/up.sh
+      - name: Install API with the twin extra
+        run: cd apps/api && pip install -e ".[twin]"
+      - name: Faults, diagnosis, dry-runs, promotion and harmful fixes
+        run: |
+          set -a && source infra/kind/twin.env && set +a
+          python benchmarks/evaluation/run-live.py --model ${{ matrix.model }} --strict \
+            --output "$RUNNER_TEMP/live-${{ matrix.model }}.json"
+      - name: Upload the measured results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-results-${{ matrix.model }}
+          path: ${{ runner.temp }}/live-${{ matrix.model }}.json
+          if-no-files-found: ignore
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          for c in kind-twyn-prod kind-twyn-twin; do
+            echo "== $c"; kubectl --context $c get pods -A -o wide; kubectl --context $c -n production get events --sort-by=.lastTimestamp | tail -30
+          done

@@ -41,6 +41,8 @@ async def observe(client, service):
         signal = "startup"
     elif (await cpu_cores(target) or 0) >= float(os.getenv("TWYN_CPU_ALERT_CORES", "0.18")):
         signal = "cpu"
+    elif (await source.latency_p99_ms() or 0) > float(os.getenv("TWYN_LATENCY_SLO_MS", "500")):
+        signal = "latency"
     elif (await source.metric() or 0) > 0.02:
         signal = "errors"
     else:

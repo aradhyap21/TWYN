@@ -4,6 +4,7 @@ import asyncio
 import math
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from functools import cached_property
 
 from app.twin.kube import CRASH_REASONS, KubeClients
@@ -19,9 +20,22 @@ class Fixture:
     backoff: bool = True
     log: str = "fatal: config key DATABASE_URL missing"
     error_rate: float | None = 0.18
+    cpu: float | None = None
+    latency_ms: float | None = None
+    release_revision: int = 2
+    released_minutes_ago: float | None = 5
 
     def pods(self):
         return dict(replicas=self.replicas, crashes=self.crashes, oom=self.oom)
+
+    def rollout(self):
+        return rollout_signals(self.release_revision, self.released_minutes_ago)
+
+    async def cpu_cores(self):
+        return self.cpu
+
+    async def latency_p99_ms(self):
+        return self.latency_ms
 
     def logs(self):
         return self.log
@@ -56,7 +70,9 @@ class Kubernetes:
         dep = self.clients.apps(t.cluster).read_namespaced_deployment(
             t.service, t.namespace, _request_timeout=5
         )
-        self.revision = getattr(getattr(dep, "metadata", None), "generation", None)
+        meta = getattr(dep, "metadata", None)
+        self.revision = getattr(meta, "generation", None)
+        self.deployment = dep
         if (
             dep.spec.selector.match_labels != {"app": t.service}
             or dep.spec.selector.match_expressions
@@ -85,6 +101,36 @@ class Kubernetes:
             crashed += bool(reasons & CRASH_REASONS)
             oom |= "OOMKilled" in reasons
         return dict(replicas=replicas, crashes=crashed, oom=oom)
+
+    def rollout(self):
+        """When the current release rolled out, from the Deployment alone (no extra access)."""
+        self.inventory  # noqa: B018 - reads the Deployment once
+        dep = self.deployment
+        annotations = getattr(dep.metadata, "annotations", None) or {}
+        try:
+            revision = int(annotations.get("deployment.kubernetes.io/revision", "0"))
+        except ValueError:
+            revision = 0
+        minutes = None
+        for cond in getattr(getattr(dep, "status", None), "conditions", None) or []:
+            if cond.type == "Progressing" and isinstance(cond.last_update_time, datetime):
+                changed = cond.last_update_time
+                if changed.tzinfo is None:
+                    changed = changed.replace(tzinfo=UTC)
+                minutes = max(0.0, (datetime.now(UTC) - changed) / timedelta(minutes=1))
+        return rollout_signals(revision, minutes)
+
+    async def cpu_cores(self):
+        return await cpu_cores(self.target)
+
+    async def latency_p99_ms(self):
+        url = os.getenv("TWYN_PROD_PROMETHEUS_URL")
+        query = os.getenv("TWYN_AGENT_LATENCY_QUERY") or os.getenv("TWYN_LATENCY_P99_QUERY")
+        if not url or not query:
+            return None
+        return await PrometheusClient(url).scalar(
+            query, {"deployment": self.target.service, "namespace": self.target.namespace}
+        )
 
     def logs(self):
         from kubernetes.client.exceptions import ApiException
@@ -145,6 +191,32 @@ async def cpu_cores(target):
             {"deployment": target.service, "namespace": target.namespace},
         )
     return None
+
+
+def rollout_signals(revision: int, minutes_ago: float | None) -> dict:
+    """A rollback needs an earlier revision. A recent rollout makes it the likely cause."""
+    window = float(os.getenv("TWYN_RECENT_RELEASE_MINUTES", "60"))
+    return {
+        "has_previous_release": revision > 1,
+        "recent_release": revision > 1 and minutes_ago is not None and minutes_ago <= window,
+    }
+
+
+def finite(value, low=0.0, high=math.inf, digits=3):
+    ok = value is not None and math.isfinite(value) and low <= value <= high
+    return round(value, digits) if ok else None
+
+
+async def cpu_signals(source):
+    cores = finite(await source.cpu_cores(), 0, 1024)
+    limit = float(os.getenv("TWYN_CPU_ALERT_CORES", "0.18"))
+    return {"cpu_cores": cores, "cpu_saturated": cores is not None and cores >= limit}
+
+
+async def latency_signals(source):
+    p99 = finite(await source.latency_p99_ms(), 0, 3_600_000, 1)
+    slo = float(os.getenv("TWYN_LATENCY_SLO_MS", "500"))
+    return {"latency_p99_ms": p99, "latency_regressed": p99 is not None and p99 > slo}
 
 
 async def error_rate(source):

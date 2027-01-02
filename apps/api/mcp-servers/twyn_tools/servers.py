@@ -2,11 +2,28 @@
 
 import asyncio
 import os
+from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 
 from twyn_tools.contracts import Target, action_payload
-from twyn_tools.sources import Fixture, Kubernetes, error_rate, log_signals
+from twyn_tools.sources import (
+    Fixture,
+    Kubernetes,
+    cpu_signals,
+    error_rate,
+    latency_signals,
+    log_signals,
+)
+
+Cause = Literal[
+    "crash_loop",
+    "memory_limit",
+    "invalid_level",
+    "high_errors",
+    "cpu_saturation",
+    "latency_regression",
+]
 
 
 def k8s_server(target: Target, source: Fixture | Kubernetes) -> FastMCP:
@@ -25,6 +42,10 @@ def k8s_server(target: Target, source: Fixture | Kubernetes) -> FastMCP:
         return await asyncio.to_thread(source.events)
 
     @server.tool()
+    async def read_rollout() -> dict[str, object]:
+        return await asyncio.to_thread(source.rollout)
+
+    @server.tool()
     def restart_pod() -> dict[str, object]:
         return action_payload(target, "restart_pod", 0)
 
@@ -41,6 +62,11 @@ def k8s_server(target: Target, source: Fixture | Kubernetes) -> FastMCP:
     def patch_config() -> dict[str, object]:
         return action_payload(target, "patch_config", 0)
 
+    @server.tool()
+    def custom_script(cause: Cause) -> dict[str, object]:
+        """Name the reviewed runbook for a diagnosed cause. Its script never comes from here."""
+        return action_payload(target, "custom_script", 0, cause)
+
     return server
 
 
@@ -50,6 +76,14 @@ def metrics_server(source: Fixture | Kubernetes) -> FastMCP:
     @server.tool()
     async def query_error_rate() -> dict[str, object]:
         return await error_rate(source)
+
+    @server.tool()
+    async def query_cpu() -> dict[str, object]:
+        return await cpu_signals(source)
+
+    @server.tool()
+    async def query_latency() -> dict[str, object]:
+        return await latency_signals(source)
 
     return server
 
