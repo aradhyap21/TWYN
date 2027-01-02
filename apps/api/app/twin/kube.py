@@ -53,6 +53,9 @@ class KubeSettings:
     poll_interval_s: float = 3.0
     sync_before_dry_run: bool = True
     reproduce_timeout_s: float = 60.0
+    # A pod's CPU rate only means something once the rate window has a few scrapes of it.
+    # Younger pods don't count, and a dry-run waits this long after a rollout to measure.
+    cpu_warmup_s: float = 50.0
     prod_prometheus_url: Optional[str] = None
     twin_prometheus_url: Optional[str] = None
     error_rate_query: Optional[str] = None  # may use $deployment and $namespace
@@ -173,7 +176,7 @@ def _deployment_state(
         pod_count=len(live),
         crashing_pods=crashing,
     )
-    return snap, dep, [p.metadata.name for p in live]
+    return snap, dep, live
 
 
 def deployment_health(
@@ -205,6 +208,17 @@ def cpu_limit(dep: Any) -> Optional[float]:
     return total or None
 
 
+def warm_pods(pods: list[Any], warmup_s: float) -> list[str]:
+    """Names of the pods that have run long enough for their CPU rate to be trusted."""
+    now = datetime.now(timezone.utc)
+    out = []
+    for p in pods:
+        started = getattr(p.status, "start_time", None)
+        if started is None or (now - started).total_seconds() >= warmup_s:
+            out.append(p.metadata.name)
+    return out
+
+
 def busiest_pod(series: dict[str, float], live: list[str]) -> Optional[float]:
     """The highest value among series whose ``pod`` label is a live pod, or None."""
     wanted, values = set(live), []
@@ -234,7 +248,8 @@ async def measure(
         h = dataclasses.replace(h, error_rate=err, latency_p99_ms=lat)
         limit = cpu_limit(dep) if s.cpu_query else None
         if limit:
-            used = busiest_pod(await prom.vector(fill(s.cpu_query, fmt)), live)
+            warm = warm_pods(live, s.cpu_warmup_s)
+            used = busiest_pod(await prom.vector(fill(s.cpu_query, fmt)), warm) if warm else None
             if used is not None:
                 h = dataclasses.replace(h, cpu_saturation=round(used / limit, 4))
     if s.response_contracts is not None:
@@ -669,6 +684,9 @@ class KubeDryRunner:
                     lambda: apply_action(apps, core, proposal, self.s.namespace, prod_apps),
                 )
                 settled = await self._wait_rollout(name, ns)
+                if self.s.cpu_query and settled:
+                    # New pods' CPU isn't readable yet: measuring now would miss a hot release.
+                    await self._sleep(self.s.cpu_warmup_s)
                 after, after_restarts = await self._observe(name, ns)
             except UnsupportedActionError as e:
                 return result(DryRunOutcome.INCONCLUSIVE, reason=str(e))

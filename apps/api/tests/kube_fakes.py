@@ -390,6 +390,7 @@ def kube_settings(**overrides: Any) -> KubeSettings:
         "observe_window_s": 0.02,
         "poll_interval_s": 0.005,
         "reproduce_timeout_s": 0.03,
+        "cpu_warmup_s": 0.0,
     }
     return KubeSettings("prod", "twin", "ctx-prod", "ctx-twin", NS, **{**fast, **overrides})
 

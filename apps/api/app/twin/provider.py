@@ -89,6 +89,7 @@ def _kube():
         error_rate_query=_env("TWYN_ERROR_RATE_QUERY"),
         latency_p99_query=_env("TWYN_LATENCY_P99_QUERY"),
         cpu_query=_env("TWYN_POD_CPU_QUERY"),
+        cpu_warmup_s=float(_env("TWYN_CPU_WARMUP_SECONDS", "50")),
         traffic_query=_env("TWYN_TRAFFIC_QUERY"),
         data_lag_query=_env("TWYN_DATA_LAG_QUERY"),
         response_contracts=contracts,

@@ -155,3 +155,20 @@ def test_the_cpu_query_is_filled_in_for_the_deployment():
 def test_the_production_watcher_says_the_cpu_is_saturated():
     assert _problem(snap(cpu_saturation=0.99), True, False) == "CPU at 99% of its limit"
     assert _problem(replace(snap(), cpu_saturation=0.2), True, False) is None
+
+
+def test_pods_too_young_for_a_cpu_rate_do_not_count():
+    from datetime import datetime, timedelta, timezone
+
+    from app.twin.kube import warm_pods
+    from tests.kube_fakes import model, pod
+
+    def started(name, seconds_ago):
+        doc = pod(name, "svc")
+        doc["status"]["startTime"] = (
+            datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
+        ).isoformat()
+        return model("V1Pod", doc)
+
+    pods = [started("old", 120), started("new", 10), model("V1Pod", pod("unknown", "svc"))]
+    assert warm_pods(pods, 50) == ["old", "unknown"]
