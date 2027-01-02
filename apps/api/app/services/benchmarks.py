@@ -12,6 +12,10 @@ The harness (``benchmarks/evaluation/run-comparison.py``) writes one JSON file, 
     }
 
 Every key is optional. Until the file exists the Metrics page says "not measured yet".
+
+The live run (``benchmarks/evaluation/run-live.py``) writes ``live.json`` next to it, or to
+``TWYN_BENCHMARK_LIVE_RESULTS``. Its Twyn MTTR is measured on real clusters, from the fault
+to the incident being resolved, so it replaces the modelled Twyn figure when present.
 """
 
 from __future__ import annotations
@@ -33,8 +37,23 @@ def results_path() -> Path:
     return Path(os.getenv("TWYN_BENCHMARK_RESULTS") or _DEFAULT)
 
 
+def live_path() -> Path:
+    return Path(os.getenv("TWYN_BENCHMARK_LIVE_RESULTS") or results_path().with_name("live.json"))
+
+
 def load() -> Optional[dict]:
-    p = results_path()
+    data = _read(results_path())
+    live = _read(live_path())
+    measured = ((live or {}).get("mttrMinutes") or {}).get("twynGate")
+    if not isinstance(measured, (int, float)) or isinstance(measured, bool):
+        return data
+    data = dict(data or {})
+    data["mttrMinutes"] = {**(data.get("mttrMinutes") or {}), "twynGate": measured}
+    data["measuredAt"] = live.get("generatedAt")
+    return data
+
+
+def _read(p: Path) -> Optional[dict]:
     try:
         data = json.loads(p.read_text())
     except FileNotFoundError:

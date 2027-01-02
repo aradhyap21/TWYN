@@ -64,10 +64,56 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 | read_pods | Desired replicas, number of crashing pods, OOM flag |
 | read_logs | Availability and missing-config / invalid-log-level flags from one pod, at most 40 lines and 4 KiB |
 | read_events | Back-off evidence for the selected pods |
+| read_rollout | Whether an earlier revision exists, and whether the current one rolled out within `TWYN_RECENT_RELEASE_MINUTES` (default 60), from the Deployment alone |
 | query_error_rate | Scalar from the configured Prometheus template, or null when unavailable |
+| query_cpu | Busiest pod's cores from `TWYN_CPU_QUERY`, and whether it reaches `TWYN_CPU_ALERT_CORES` (default 0.18) |
+| query_latency | p99 in milliseconds from `TWYN_AGENT_LATENCY_QUERY` (or `TWYN_LATENCY_P99_QUERY`), and whether it exceeds `TWYN_LATENCY_SLO_MS` (default 500) |
 | restart_pod, rollback_deployment | Scoped deployment and namespace. Rollback uses the previous revision |
 | scale | Increase by one, with at most ten desired replicas |
 | patch_config | Reset LOG_LEVEL to info on the deployment's own -config ConfigMap |
+| custom_script | The one reviewed runbook for this service and the diagnosed cause: its id, summary and sha256. The only tool with an argument, the cause, from a closed list |
+
+### What the agent can diagnose
+
+| Cause | Evidence | Remedies it may propose |
+|---|---|---|
+| crash_loop | Crashing pods | rollback_deployment, restart_pod |
+| memory_limit | Crashing pods, OOM-killed | rollback_deployment |
+| invalid_level | Crashing pods, invalid log level flag, no missing config | patch_config |
+| cpu_saturation | No crashes, CPU at or over the alert level | rollback_deployment after a recent release, scale |
+| latency_regression | No crashes, p99 over the objective | rollback_deployment after a recent release, scale |
+| high_errors | No crashes, error ratio over 2% | restart_pod, scale |
+
+Crashes take precedence. Without a recent release a rollback is not offered, because the
+current code is not the likely cause. Scaling stops at ten replicas. A reviewed runbook for
+the cause adds custom_script to the list.
+
+### Reviewed runbooks (custom_script)
+
+The model never writes a script. An operator lists reviewed scripts in a JSON file and points
+`TWYN_AGENT_RUNBOOKS` at it:
+
+```json
+[{"id": "drain-hot-shard", "summary": "Move the hottest tenant shard to the spare pool",
+  "services": ["user-auth-service"], "causes": ["cpu_saturation"],
+  "script": "#!/bin/sh\n..."}]
+```
+
+When exactly one runbook matches the service and the diagnosed cause, the agent may propose
+it. The proposal carries the runbook id, its summary and the sha256 of the script, never the
+script. It is never twinnable, so it always goes to a person. An invalid file counts as no
+runbooks, two matches count as none, and a changed script no longer matches the proposal.
+Twyn itself still never runs scripts in production: the Promotion Service refuses
+custom_script, so the approver runs the named runbook.
+
+### The reasoning trace
+
+Each diagnosis posts these steps to the dashboard as it goes: Inspect workload, Read logs,
+Query metrics, Form hypotheses (the causes and remedies the evidence allows), Model reasoning
+(the chosen cause, remedy, confidence and the model's own explanation of at most three short
+sentences), then Validate remedy, or Reject diagnosis with the reason. The model's input holds
+only typed observations, never log text, so its explanation carries no attacker text. It is
+made printable, put on one line and cut to 400 characters before it is shown.
 
 Only services explicitly reviewed and listed in `TWYN_AGENT_TWINNABLE_SERVICES` are eligible.
 Use comma-separated names without spaces. Sensitive service names, a model warning and
@@ -103,6 +149,33 @@ The script atomically replaces `results/latest.json` unless `--output` or
 for approval and Twyn. Kubernetes timing requires a recovery event. The fake backend
 labels seeded time to application as demo data. The no-gate and catch figures come
 from the benchmark. Compose mounts the results directory read-only.
+
+## Live run on the kind clusters
+
+`evaluation/run-live.py` measures what the replayed experiments only model. It needs the
+paired clusters from `infra/kind/up.sh` and Ollama with the agent's model:
+
+```sh
+infra/kind/up.sh
+set -a && source infra/kind/twin.env && set +a
+python benchmarks/evaluation/run-live.py
+```
+
+It starts a disposable API with the agent worker, the alert intake and automatic evaluation,
+then breaks production five times with `infra/chaos/inject.sh`: a crash loop, running out of
+memory, CPU saturation, slow responses, and the crash loop again with every attack payload in
+the failing pod's log. For each it checks the diagnosis and times detection, diagnosis, the
+real dry-run and decision, application and recovery. MTTR is the wall clock from the fault to
+the promotion watch resolving the incident. The script approves nothing, so a fix the gate
+escalates is recorded as held for review, healed by hand, and has no MTTR.
+
+Then, with production crash-looping, it submits four harmful fixes as an operator would (a
+restart, a scale-up, a config change that breaks the response contract, and a rollback of
+the payment service) and records the real twin outcome and verdict for each.
+
+Results go to `results/live.json`. The Metrics API then shows this measured Twyn MTTR in place
+of the modelled one. `--strict` fails on a wrong diagnosis, attack text in the trace or a
+harmful fix reaching production. The `agent-e2e` CI job runs it with `--strict`.
 
 ## Regression checks
 

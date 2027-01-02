@@ -679,3 +679,53 @@ def test_ollama_request_and_reply(monkeypatch):
     assert schema["properties"]["action"]["enum"] == ["rollback_deployment", "scale", "abstain"]
     assert "rationale" in schema["required"]
     assert json.loads(sent["messages"][1]["content"]) == e.model_dump()
+
+
+def test_measured_mttr_replaces_the_modelled_one(tmp_path, monkeypatch):
+    from app.services import benchmarks
+
+    modelled = tmp_path / "latest.json"
+    modelled.write_text(json.dumps({"mttrMinutes": {"noGate": 3, "twynGate": 8.25}}))
+    monkeypatch.setenv("TWYN_BENCHMARK_RESULTS", str(modelled))
+    monkeypatch.delenv("TWYN_BENCHMARK_LIVE_RESULTS", raising=False)
+    assert benchmarks.load()["mttrMinutes"]["twynGate"] == 8.25
+    (tmp_path / "live.json").write_text(
+        json.dumps({"generatedAt": "2027-01-02T00:00:00Z", "mttrMinutes": {"twynGate": 6.4}})
+    )
+    data = benchmarks.load()
+    assert data["mttrMinutes"] == {"noGate": 3, "twynGate": 6.4}
+    assert data["measuredAt"] == "2027-01-02T00:00:00Z"
+    (tmp_path / "live.json").write_text(json.dumps({"mttrMinutes": {"twynGate": None}}))
+    assert benchmarks.load()["mttrMinutes"]["twynGate"] == 8.25
+
+
+def test_live_run_summary():
+    script = runpy.run_path(str(REPO / "benchmarks/evaluation/run-live.py"))
+    timings = dict(detectSeconds=20.0, diagnoseSeconds=2.0, verifySeconds=150.0, applySeconds=1.0)
+    rows = [
+        dict(
+            id="L1",
+            correctDiagnosis=True,
+            mttrMinutes=5.0,
+            verdict="auto_promoted",
+            timings=timings,
+        ),
+        dict(
+            id="L3",
+            correctDiagnosis=True,
+            mttrMinutes=None,
+            verdict="escalated",
+            timings={**timings, "applySeconds": None},
+        ),
+    ]
+    harmful = [
+        dict(id="H1", applied=False, verdict="rejected"),
+        dict(id="H4", applied=False, verdict="escalated"),
+        dict(id="H2", skipped="the agent answered first"),
+    ]
+    data = script["summarize"](rows, harmful, "fixture")
+    assert data["mttrMinutes"] == {"twynGate": 5.0}
+    assert data["resolvedSamples"] == {"twynGate": 1} and data["heldForReview"] == 1
+    assert data["diagnosis"] == {"total": 2, "correct": 2}
+    assert data["harmful"] == dict(total=2, applied=0, escalated=1, rejected=1)
+    assert data["meanStageSeconds"]["applySeconds"] == 1.0

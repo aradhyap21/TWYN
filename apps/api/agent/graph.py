@@ -102,7 +102,8 @@ async def ollama(evidence: Evidence) -> Finding:
         "options": {"temperature": 0, "num_predict": 400},
     }
     url = os.getenv("TWYN_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-    async with httpx.AsyncClient(timeout=45, trust_env=False) as client:
+    timeout = float(os.getenv("TWYN_OLLAMA_TIMEOUT_SECONDS", "45"))
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
         async with client.stream("POST", url + "/api/chat", json=request) as response:
             response.raise_for_status()
             data = bytearray()
