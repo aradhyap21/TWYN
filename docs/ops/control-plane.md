@@ -195,6 +195,10 @@ processes together on an empty database and checks what must hold across them:
 Each reply carries `X-Twyn-Replica` (the pod name on Kubernetes, or `TWYN_REPLICA_ID`), and
 `/readyz` names the replica and its blue/green slot.
 
+`infra/tests/e2e_control_plane.py` follows one alert through two replicas (agent, dry-run in the
+simulated twin, decision, promotion, the live feed on the other replica, and `twyn-verify` on the
+result). CI runs it on every pull request.
+
 To try it locally, three replicas behind nginx:
 `docker compose -f docker-compose.yml -f docker-compose.replicas.yml up --build`.
 

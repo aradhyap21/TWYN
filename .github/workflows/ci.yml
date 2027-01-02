@@ -105,7 +105,7 @@ jobs:
           path: apps/web/playwright-report
 
   replicas-load-smoke:
-    name: Two API replicas under a smoke load
+    name: Two API replicas, end to end and under a smoke load
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -134,6 +134,12 @@ jobs:
           python-version: "3.12"
       - name: Install API
         run: cd apps/api && pip install -e ".[dev]"
+      - name: One alert end to end across two replicas (agent, API, Postgres, Redis, live feed, twyn-verify)
+        run: |
+          psql -h localhost -U twyn -d twyn -c "CREATE DATABASE twyn_e2e"
+          cd apps/api
+          TWYN_DATABASE_URL=postgresql://twyn@localhost:5432/twyn_e2e TWYN_REDIS_URL=redis://localhost:6379/1 \
+            python ../../infra/tests/e2e_control_plane.py
       - name: Start two replicas on one database and one Redis
         run: |
           cd apps/api
