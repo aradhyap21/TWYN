@@ -109,13 +109,13 @@ class Cluster:
         pass
 
     def list_namespaced_pod(self, ns, label_selector=""):
-        def pod(ready, reason=None, restarts=0):
+        def pod(ready, reason=None, restarts=0, name="svc-pod"):
             waiting = Obj(reason=reason) if reason else None
             c = Obj(
                 ready=ready, restart_count=restarts, state=Obj(waiting=waiting), last_state=None
             )
             return Obj(
-                metadata=Obj(deletion_timestamp=None),
+                metadata=Obj(deletion_timestamp=None, name=name),
                 status=Obj(phase="Running", container_statuses=[c]),
             )
 
