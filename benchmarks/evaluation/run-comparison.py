@@ -97,7 +97,10 @@ def replay(case, now, interactive=False):
     )
     before = HealthSnapshot(3, 2, 2, error_rate=0.10)
     after = HealthSnapshot(
-        case.get("replicas", 3), case["afterReady"], 0, error_rate=case.get("afterErrors", 0.01),
+        case.get("replicas", 3),
+        case["afterReady"],
+        0,
+        error_rate=case.get("afterErrors", 0.01),
         response_ok=case["afterMessage"] == service if "afterMessage" in case else None,
     )
     outcome = classify(before, 0, after, 0) if proposal.twinnable else DryRunOutcome.INCONCLUSIVE

@@ -42,7 +42,8 @@ def exercise(client):
                 break
             time.sleep(0.5)
         assert inc["status"] == "proposal_ready", inc
-        assert len(inc["diagnosis"]["reasoningTrace"]) == 2
+        steps = [s["action"] for s in inc["diagnosis"]["reasoningTrace"]]
+        assert steps[-2:] == ["Model reasoning", "Validate remedy"], steps
         [proposal] = get(f"incidents/{iid}/proposals")
         pid = proposal["id"]
         assert proposal["actionType"] == "rollback_deployment"

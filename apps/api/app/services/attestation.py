@@ -38,11 +38,15 @@ TOOL_PERMISSIONS: list[str] = []
 
 # What ``twyn_tools`` gives the agent. The fix tools only describe a change, they don't make one.
 AGENT_TOOLS = [
+    "custom_script",
     "patch_config",
+    "query_cpu",
     "query_error_rate",
+    "query_latency",
     "read_events",
     "read_logs",
     "read_pods",
+    "read_rollout",
     "restart_pod",
     "rollback_deployment",
     "scale",
